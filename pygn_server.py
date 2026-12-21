@@ -19,7 +19,7 @@
 ### version
 ###
 
-__version__ = '0.6.3'
+__version__ = '0.7.0'
 
 ###
 ### imports
@@ -34,9 +34,9 @@ import atexit
 import shlex
 import logging
 import traceback
+import json
 
 import chess.pgn
-import chess.svg
 import chess.engine
 
 ###
@@ -116,15 +116,8 @@ def cleanup():
         except:
             pass
 
-def pgn_to_board_callback(_game,board,last_move,last_fen,args):
-    if args.board_format[0] == 'svg':
-        svg = chess.svg.board(board=board,
-                              lastmove=last_move,
-                              size=args.pixels[0],
-                              flipped=args.flipped)
-        svg = re.sub(r'\r?\n', r' ', svg)
-        return f':board-svg {svg}'
-    elif args.board_format[0] == 'text':
+def pgn_to_board_callback(_game,board,_last_move,_last_fen,args):
+    if args.board_format[0] == 'text':
         text = board.unicode(borders=True)
         text = re.sub(r'·', ' ', text)
         text = re.sub(r'-----------------', '├───┼───┼───┼───┼───┼───┼───┼───┤', text)
@@ -139,6 +132,18 @@ def pgn_to_board_callback(_game,board,last_move,last_fen,args):
     else:
         pgn_log("pgn-to-board-callback: bad board_format value=%s", args.board_format[0])
         return None
+
+def pgn_to_board_state_callback(_game,board,last_move,_last_fen,args):
+    """Return what the xwidget board page needs, as one-line JSON.
+
+    last_move is False when no move has been played yet.
+    """
+    state = {'fen': board.fen(),
+             'lastMove': ([chess.square_name(last_move.from_square),
+                           chess.square_name(last_move.to_square)]
+                          if last_move else None),
+             'flipped': args.flipped}
+    return f':board-state {json.dumps(state)}'
 
 def pgn_to_fen_callback(_game,board,_last_move,_last_fen,_args):
     return f':fen {board.fen()}'
@@ -160,6 +165,15 @@ def pgn_to_mainline_callback(game,_board,_last_move,_last_fen,_args):
 # todo should all responses be in sexp form?
 def pgn_to_last_move_info_callback(_game,_board,last_move,last_fen,_args):
     return f':last-move-info (:fen "{shlex.quote(last_fen)}" :move-uci "{shlex.quote(last_move.uci())}")'
+
+CALLBACKS = {
+    ':pgn-to-fen': pgn_to_fen_callback,
+    ':pgn-to-board': pgn_to_board_callback,
+    ':pgn-to-board-state': pgn_to_board_state_callback,
+    ':pgn-to-score': pgn_to_score_callback,
+    ':pgn-to-mainline': pgn_to_mainline_callback,
+    ':pgn-to-last-move-info': pgn_to_last_move_info_callback,
+}
 
 def listen():
     """
@@ -262,17 +276,11 @@ def listen():
 
 def generate_argparser():
     argparser = argparse.ArgumentParser()
-    argparser.add_argument('-pixels', '--pixels',
-                           metavar='PIXELS',
-                           nargs=1,
-                           type=int,
-                           default=[400],
-                           help='set pixel-per-side for the SVG board output. Default is 400.')
     argparser.add_argument('-board_format', '--board_format',
                            nargs=1,
                            type=str,
-                           default=['svg'],
-                           help='format for board output.  Default is "svg".')
+                           default=['text'],
+                           help='format for board output.  Default is "text".')
     argparser.add_argument('-engine', '--engine',
                            nargs=1,
                            type=str,
@@ -284,7 +292,7 @@ def generate_argparser():
                            help='set depth for depth-limited to UCI evaluations. Default is 20.')
     argparser.add_argument('-flipped', '--flipped',
                            action='store_true',
-                           help='display board flipped (Black perspective).')
+                           help='report the board as flipped (Black perspective).')
     return argparser
 
 ###
@@ -314,14 +322,6 @@ if __name__ == '__main__':
 
     setup_logging(log_file=startup_args.log_file, debug=startup_args.debug)
     pgn_log("server starting version=%s interpreter=%s", __version__, sys.executable)
-
-    CALLBACKS = {
-        ':pgn-to-fen': pgn_to_fen_callback,
-        ':pgn-to-board': pgn_to_board_callback,
-        ':pgn-to-score': pgn_to_score_callback,
-        ':pgn-to-mainline': pgn_to_mainline_callback,
-        ':pgn-to-last-move-info': pgn_to_last_move_info_callback,
-    }
 
     atexit.register(cleanup)
 
