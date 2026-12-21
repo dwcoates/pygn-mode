@@ -477,6 +477,25 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
         (should (pygn-mode-test-log-matches-p log "board: unreadable page message"))))
     (should-not requests)))
 
+(ert-deftest pygn-mode--board-analysis-send-01 nil
+  "Board requests route the analysis server's output back to the board."
+  (pygn-mode-board-test-with-analysis-send
+    (pygn-mode--board-analysis-send :stop nil :none "-")
+    (should (equal '((pygn-mode--board-on-analysis-output :stop nil :none "-")) requests))))
+
+(ert-deftest pygn-mode--board-on-page-message-07 nil
+  "Every page message reaches the server through `pygn-mode--board-analysis-send'."
+  (let (kinds)
+    (cl-letf (((symbol-function 'pygn-mode--board-analysis-send)
+               (lambda (command &rest _) (push command kinds)))
+              ((symbol-function 'pygn-mode-analysis-send)
+               (lambda (&rest _) (error "Hand-rolled send"))))
+      (dolist (raw '("{\"kind\":\"stop\"}" "{\"kind\":\"config-get\"}"
+                     "{\"kind\":\"config-set\",\"config\":{}}"
+                     "{\"kind\":\"analyze\",\"id\":1,\"fen\":\"x\",\"lines\":1,\"depth\":1,\"threats\":false}"))
+        (pygn-mode--board-on-page-message raw)))
+    (should (equal '(:stop :config-get :config-set :analyze) (reverse kinds)))))
+
 ;;; analysis output
 
 (defmacro pygn-mode-board-test-with-page-calls (has-board &rest body)

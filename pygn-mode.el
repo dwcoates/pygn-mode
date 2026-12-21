@@ -2350,6 +2350,13 @@ The list is cached until SOURCE changes."
      (pygn-mode--log "board: unreadable page message raw=%S error=%S" raw err)
      (error "Unreadable message from the pygn-mode board page: %S" raw))))
 
+(defun pygn-mode--board-analysis-send (command options payload-type payload)
+  "Send COMMAND to the analysis server on the board's behalf.
+Its output comes back to `pygn-mode--board-on-analysis-output'.  OPTIONS,
+PAYLOAD-TYPE and PAYLOAD are as for `pygn-mode-analysis-send'."
+  (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
+                           command options payload-type payload))
+
 (defun pygn-mode--board-on-page-message (raw)
   "Carry out the request RAW that the board page posted."
   (let* ((message (pygn-mode--board-parse-page-message raw))
@@ -2357,8 +2364,7 @@ The list is cached until SOURCE changes."
     (pygn-mode--log-verbose "board: page message kind=%s" kind)
     (pcase kind
       ("analyze"
-       (pygn-mode-analysis-send
-        #'pygn-mode--board-on-analysis-output
+       (pygn-mode--board-analysis-send
         :analyze
         `(:id      ,(plist-get message :id)
           :lines   ,(plist-get message :lines)
@@ -2369,15 +2375,12 @@ The list is cached until SOURCE changes."
       ("goto-game"
        (pygn-mode--board-goto-game (plist-get message :index)))
       ("stop"
-       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
-                                :stop nil :none "-"))
+       (pygn-mode--board-analysis-send :stop nil :none "-"))
       ("config-get"
-       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
-                                :config-get nil :none "-"))
+       (pygn-mode--board-analysis-send :config-get nil :none "-"))
       ("config-set"
-       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
-                                :config-set nil :json
-                                (json-serialize (plist-get message :config))))
+       (pygn-mode--board-analysis-send :config-set nil :json
+                                       (json-serialize (plist-get message :config))))
       (_
        (pygn-mode--log "board: unknown page message kind=%s raw=%S" kind raw)
        (error "Unknown message kind from the pygn-mode board page: %s" kind)))))
