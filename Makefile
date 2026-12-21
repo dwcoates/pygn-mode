@@ -15,7 +15,18 @@ TEST_DIR := ert-tests
 # TESTS can be overridden to specify a subset of tests
 TESTS=
 
-.PHONY : cask-install build autoloads test-autoloads test-tests test-prep test-batch test clean
+.PHONY : board board-test test-server cask-install build autoloads test-autoloads test-tests test-prep test-batch test clean
+
+# Rebuilds lib/pygn-board.html, which is committed so package users need no Node.
+board :
+	cd board && npm ci && npm run typecheck && npm test && npm run build
+
+board-test :
+	cd board && npm test
+
+# Pure-function tests of pygn_server.py (no subprocesses); needs the bundled chess library.
+test-server :
+	PYTHONPATH=lib/python/site-packages python3 -m unittest discover -s ert-tests -p 'test_*.py'
 
 cask-install :
 	@$(CASK) install

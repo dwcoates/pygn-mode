@@ -1,0 +1,70 @@
+/* Look follows chess.com's green board: cream/green squares, yellow
+   last-move highlights, coordinates inside the edge squares. */
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #312e2b;
+  overflow: hidden;
+}
+
+#app {
+  /* The board is the largest square that fits the viewport, centered. */
+  --size: min(100vw, 100vh);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.board {
+  position: relative;
+  width: var(--size);
+  height: var(--size);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.layer { position: absolute; inset: 0; }
+
+.square, .piece, .coord {
+  position: absolute;
+  width: 12.5%;
+  height: 12.5%;
+}
+
+.square.light { background: #ebecd0; }
+.square.dark  { background: #739552; }
+.square.last-move.light { background: #f5f682; }
+.square.last-move.dark  { background: #b9ca43; }
+
+.piece {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.coord {
+  pointer-events: none;
+  font: 700 calc(var(--size) * 0.0175) / 1 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  box-sizing: border-box;
+}
+.coord.on-light { color: #739552; }
+.coord.on-dark  { color: #ebecd0; }
+.coord.rank { padding: 0.5% 0 0 0.6%; }
+.coord.file {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 0.6% 0.5% 0;
+}
+/* Corner square a1 carries both labels; keep the rank label above the file one. */
+
+#error {
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  padding: 6px 10px;
+  background: #b33430;
+  color: #fff;
+  font: 13px sans-serif;
+}
