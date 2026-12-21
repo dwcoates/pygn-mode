@@ -1,0 +1,178 @@
+;;; pygn-mode-xwidget.el --- xwidget-webkit boundary for the pygn-mode board  -*- lexical-binding: t -*-
+
+;; Copyright (c) 2019-2024, Roland Walker, Dodge Coates
+
+;; This file is part of pygn-mode.
+
+;;; Commentary:
+
+;; This file is the ONLY place pygn-mode touches the xwidget API.  The
+;; `pygn-mode-xwidget--api-*' functions are single-purpose wrappers (one raw
+;; call each, no logic); tests mock them.  Everything above them speaks in the
+;; board's own terms: ensure a board page exists in a buffer, push a board
+;; state into it, fit it to its window.
+;;
+;; The board page (lib/pygn-board.html, built from board/ by `make board') is
+;; loaded ONCE per xwidget.  Positions are pushed into the live page with
+;; `xwidget-webkit-execute-script'.  A push that arrives before the page
+;; finishes loading is held on the xwidget and delivered by the load-finished
+;; callback, so ordering never depends on timing.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'url-util)
+
+(defvar pygn-mode-script-directory)
+(declare-function pygn-mode--log "pygn-mode")
+(declare-function pygn-mode--log-verbose "pygn-mode")
+
+;; xwidget API, only present in Emacs built with --with-xwidgets.
+(declare-function xwidget-insert "xwidget")
+(declare-function xwidget-at "xwidget")
+(declare-function xwidget-put "xwidget")
+(declare-function xwidget-get "xwidget")
+(declare-function xwidget-resize "xwidget")
+(declare-function xwidget-webkit-goto-uri "xwidget")
+(declare-function xwidget-webkit-execute-script "xwidget")
+
+;;; Raw wrappers (the mock boundary)
+
+(defun pygn-mode-xwidget--api-available-p ()
+  "Return non-nil when this Emacs can host an xwidget-webkit session."
+  (and (display-graphic-p)
+       (featurep 'xwidget-internal)
+       (require 'xwidget nil t)))
+
+(defun pygn-mode-xwidget--api-insert-webkit (width height)
+  "Insert a WIDTH by HEIGHT webkit xwidget at `point-min' of the current buffer.
+Return the xwidget."
+  (xwidget-insert (point-min) 'webkit (buffer-name) width height))
+
+(defun pygn-mode-xwidget--api-at-point-min ()
+  "Return the live xwidget at `point-min' of the current buffer, or nil."
+  (xwidget-at (point-min)))
+
+(defun pygn-mode-xwidget--api-goto-uri (xwidget uri)
+  "Make XWIDGET load URI."
+  (xwidget-webkit-goto-uri xwidget uri))
+
+(defun pygn-mode-xwidget--api-execute-script (xwidget script)
+  "Run the JavaScript string SCRIPT in XWIDGET's page."
+  (xwidget-webkit-execute-script xwidget script))
+
+(defun pygn-mode-xwidget--api-resize (xwidget width height)
+  "Resize XWIDGET to WIDTH by HEIGHT pixels."
+  (xwidget-resize xwidget width height))
+
+(defun pygn-mode-xwidget--api-put (xwidget key value)
+  "Store VALUE under KEY on XWIDGET's property list."
+  (xwidget-put xwidget key value))
+
+(defun pygn-mode-xwidget--api-get (xwidget key)
+  "Return the value stored under KEY on XWIDGET's property list."
+  (xwidget-get xwidget key))
+
+(defun pygn-mode-xwidget--api-load-finished-event-p ()
+  "Return non-nil when the xwidget event being handled is a finished page load."
+  (equal "load-finished" (nth 3 last-input-event)))
+
+;;; Board semantics
+
+(defun pygn-mode-xwidget--board-html-file ()
+  "Return the path of the bundled board page."
+  (expand-file-name "lib/pygn-board.html" pygn-mode-script-directory))
+
+(defun pygn-mode-xwidget-supported-p ()
+  "Return non-nil when the board can be shown in an xwidget here."
+  (and (pygn-mode-xwidget--api-available-p) t))
+
+(defun pygn-mode-xwidget-require-support ()
+  "Signal a `user-error' unless xwidget-webkit is usable in this Emacs."
+  (unless (pygn-mode-xwidget-supported-p)
+    (pygn-mode--log "xwidget: unsupported display-graphic=%s xwidget-internal=%s"
+                    (display-graphic-p) (featurep 'xwidget-internal))
+    (user-error "The pygn-mode board needs a graphical Emacs built with xwidgets (use the text board otherwise)")))
+
+(defun pygn-mode-xwidget-board-in-buffer (buffer)
+  "Return the board xwidget shown in BUFFER, or nil."
+  (with-current-buffer buffer
+    (pygn-mode-xwidget--api-at-point-min)))
+
+(defun pygn-mode-xwidget--window-pixel-size (window)
+  "Return (WIDTH . HEIGHT) of the inside of WINDOW in pixels."
+  (let ((edges (window-inside-pixel-edges window)))
+    (cons (- (nth 2 edges) (nth 0 edges))
+          (- (nth 3 edges) (nth 1 edges)))))
+
+(defun pygn-mode-xwidget--run-script-or-hold (xwidget json)
+  "Push board state JSON into XWIDGET's page, or hold it until the page loads."
+  (if (pygn-mode-xwidget--api-get xwidget 'pygn-loaded)
+      (pygn-mode-xwidget--api-execute-script
+       xwidget (format "pygnBoard.setState(%s);" json))
+    (pygn-mode-xwidget--api-put xwidget 'pygn-pending json)))
+
+(defun pygn-mode-xwidget--callback (xwidget event-type)
+  "Handle EVENT-TYPE for the board XWIDGET.
+On a finished page load, mark the page ready and deliver any held state."
+  (when (and (eq event-type 'load-changed)
+             (pygn-mode-xwidget--api-load-finished-event-p))
+    (pygn-mode--log-verbose "xwidget: board page loaded")
+    (pygn-mode-xwidget--api-put xwidget 'pygn-loaded t)
+    (let ((pending (pygn-mode-xwidget--api-get xwidget 'pygn-pending)))
+      (when pending
+        (pygn-mode-xwidget--api-put xwidget 'pygn-pending nil)
+        (pygn-mode-xwidget--run-script-or-hold xwidget pending)))))
+
+(defun pygn-mode-xwidget-ensure-board (buffer)
+  "Return the board xwidget in BUFFER, creating it if BUFFER has none.
+Creation replaces BUFFER's contents and starts loading the board page.
+Signal a `user-error' when xwidgets are unavailable or the page is missing."
+  (pygn-mode-xwidget-require-support)
+  (or (pygn-mode-xwidget-board-in-buffer buffer)
+      (let ((html (pygn-mode-xwidget--board-html-file)))
+        (unless (file-readable-p html)
+          (pygn-mode--log "xwidget: board page missing file=%s" html)
+          (user-error "Board page %s is missing; run `make board' in the pygn-mode directory" html))
+        (with-current-buffer buffer
+          (let* ((inhibit-read-only t)
+                 (size (pygn-mode-xwidget--window-pixel-size
+                        (or (get-buffer-window buffer) (selected-window))))
+                 xwidget)
+            (erase-buffer)
+            (insert " ")
+            (setq xwidget (pygn-mode-xwidget--api-insert-webkit (car size) (cdr size)))
+            (setq cursor-type nil)
+            (pygn-mode-xwidget--api-put xwidget 'callback #'pygn-mode-xwidget--callback)
+            (pygn-mode--log "xwidget: loading board page file=%s size=%dx%d"
+                            html (car size) (cdr size))
+            (pygn-mode-xwidget--api-goto-uri
+             xwidget (url-encode-url (concat "file://" html)))
+            xwidget)))))
+
+(defun pygn-mode-xwidget-push-state (buffer json)
+  "Show the board state JSON (a string) in the board xwidget in BUFFER."
+  (pygn-mode-xwidget--run-script-or-hold
+   (pygn-mode-xwidget-ensure-board buffer) json))
+
+(defun pygn-mode-xwidget-fit-to-window (buffer)
+  "Resize the board xwidget in BUFFER to the window showing BUFFER."
+  (let ((xwidget (pygn-mode-xwidget-board-in-buffer buffer))
+        (window (get-buffer-window buffer)))
+    (when (and xwidget window)
+      (let ((size (pygn-mode-xwidget--window-pixel-size window)))
+        (pygn-mode-xwidget--api-resize xwidget (car size) (cdr size))))))
+
+(defun pygn-mode-xwidget--on-window-size-change (frame)
+  "Fit board xwidgets in FRAME's windows to their windows.
+Intended for `window-size-change-functions'."
+  (dolist (window (window-list frame 'no-minibuf))
+    (let ((buffer (window-buffer window)))
+      (when (pygn-mode-xwidget-board-in-buffer buffer)
+        (pygn-mode-xwidget-fit-to-window buffer)))))
+
+(add-hook 'window-size-change-functions #'pygn-mode-xwidget--on-window-size-change)
+
+(provide 'pygn-mode-xwidget)
+
+;;; pygn-mode-xwidget.el ends here

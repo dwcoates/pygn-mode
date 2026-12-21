@@ -1,6 +1,7 @@
 ;; -*- lexical-binding: t -*-
 
 (require 'pygn-mode)
+(require 'pygn-mode-test-helpers)
 
 (eval-when-compile
   (require 'subr-x))
@@ -1995,15 +1996,6 @@
      (let ((coding-system-for-read 'utf-8))
        (insert-file-contents
         (expand-file-name ,filename pygn-mode-test-input-directory)))
-     (goto-char (point-min))
-     (pygn-mode)
-     ,@body))
-
-(defmacro pygn-mode-test-with-string (str &rest body)
-  "Evaluate BODY in a `pygn-mode' temp buffer containing STR."
-  (declare (indent 1))
-  `(with-temp-buffer
-     (insert ,str)
      (goto-char (point-min))
      (pygn-mode)
      ,@body))
