@@ -35,6 +35,9 @@ import shlex
 import logging
 import traceback
 import collections
+import os
+import tempfile
+import threading
 import json
 
 import chess.pgn
@@ -101,14 +104,20 @@ ENGINES = {}
 ### subroutines
 ###
 
-def instantiate_engine(engine_path):
-    if not engine_path in ENGINES:
-        ENGINES[engine_path] = chess.engine.SimpleEngine.popen_uci(engine_path, timeout=None)
+def instantiate_engine(engine_path, role='default'):
+    """Return a live engine for ENGINE_PATH, one process per ROLE.
+
+    Concurrent searches (analysis lines and threats) each need their own
+    engine process, so they ask for different roles.
+    """
+    key = (engine_path, role)
+    if not key in ENGINES:
+        ENGINES[key] = chess.engine.SimpleEngine.popen_uci(engine_path, timeout=None)
     try:
-        ENGINES[engine_path].ping()
+        ENGINES[key].ping()
     except Exception:
-        ENGINES[engine_path] = chess.engine.SimpleEngine.popen_uci(engine_path, timeout=None)
-    return ENGINES[engine_path]
+        ENGINES[key] = chess.engine.SimpleEngine.popen_uci(engine_path, timeout=None)
+    return ENGINES[key]
 
 def cleanup():
     for e in ENGINES.values():
@@ -297,6 +306,293 @@ def listen():
     cleanup()
 
 ###
+### analysis mode
+###
+### A second server process, started with --analysis, streams engine
+### analysis for the xwidget board.  Requests are answered asynchronously:
+### each :analyze streams one :analysis line per completed depth, tagged
+### with the request's -id, until the target depth or the next :analyze or
+### :stop.  The id lets every reader drop updates of a superseded request.
+###
+
+# The settings of a board that has never saved any.
+INITIAL_BOARD_CONFIG = {'analysis': False, 'lines': 3, 'depth': 20,
+                        'bestMove': True, 'threats': False}
+
+BOARD_CONFIG_RANGES = {'lines': (1, 5), 'depth': (1, 60)}
+
+def validate_board_config(value):
+    """Return VALUE as a board config dict; raise ValueError on any mismatch."""
+    if not isinstance(value, dict):
+        raise ValueError(f'board config must be an object, got {value!r}')
+    if set(value) != set(INITIAL_BOARD_CONFIG):
+        raise ValueError(f'board config keys must be {sorted(INITIAL_BOARD_CONFIG)}, got {sorted(value)}')
+    for key, initial in INITIAL_BOARD_CONFIG.items():
+        # WHY: bool is a subclass of int, so compare types exactly.
+        if type(value[key]) is not type(initial):
+            raise ValueError(f'board config {key!r} must be {type(initial).__name__}, got {value[key]!r}')
+    for key, (low, high) in BOARD_CONFIG_RANGES.items():
+        if not low <= value[key] <= high:
+            raise ValueError(f'board config {key!r} must be within {low}..{high}, got {value[key]}')
+    return dict(value)
+
+def read_board_config(path):
+    """Return the saved board config at PATH.
+
+    A missing file means the board never saved settings, so the initial
+    settings apply; a file that exists but is unreadable or invalid raises.
+    """
+    if not os.path.exists(path):
+        return dict(INITIAL_BOARD_CONFIG)
+    with open(path, encoding='utf-8') as f:
+        return validate_board_config(json.load(f))
+
+def write_board_config(path, config):
+    """Validate CONFIG and save it at PATH, replacing the file atomically."""
+    config = validate_board_config(config)
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix='.pygn-board-config-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(config, f, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return config
+
+def format_score(pov_score):
+    """Return a score from White's point of view as {text, cp, mate}."""
+    score = pov_score.white()
+    if score.is_mate():
+        mate = score.mate()
+        return {'text': f'#{mate}' if mate >= 0 else f'#-{-mate}', 'cp': None, 'mate': mate}
+    cp = score.score()
+    return {'text': f'{cp / 100:+.2f}', 'cp': cp, 'mate': None}
+
+def pv_moves(board, pv):
+    """Return each move of PV from BOARD with its SAN, squares and resulting FEN."""
+    b = board.copy(stack=False)
+    moves = []
+    for move in pv:
+        san = b.san(move)
+        b.push(move)
+        moves.append({'san': san,
+                      'from': chess.square_name(move.from_square),
+                      'to': chess.square_name(move.to_square),
+                      'fen': b.fen()})
+    return moves
+
+def line_payload(board, info):
+    """Return one engine line of INFO (an analysis info dict) for the page."""
+    return {'multipv': info.get('multipv', 1),
+            'depth': info['depth'],
+            'score': format_score(info['score']),
+            'moves': pv_moves(board, info['pv'])}
+
+class Analysis:
+    """One cancellable streaming search of BOARD, run on its own thread.
+
+    ON_UPDATE(depth, lines, done) is called with every line at each newly
+    completed depth, and once more with done=True when the target depth is
+    reached.  A stopped search reports nothing further.
+    """
+
+    def __init__(self, engine, board, depth, multipv, on_update, on_error):
+        self.engine = engine
+        self.board = board
+        self.depth = depth
+        self.multipv = min(multipv, board.legal_moves.count())
+        self.on_update = on_update
+        self.on_error = on_error
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.search = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        """Stop the search and wait for its thread; no update follows."""
+        with self.lock:
+            self.stopped.set()
+            if self.search is not None:
+                self.search.stop()
+        self.thread.join()
+
+    def run(self):
+        try:
+            self.search_and_report()
+        except Exception as e:
+            pgn_log("analysis: search failed: %s\n%s", e, traceback.format_exc())
+            self.on_error(str(e))
+
+    def search_and_report(self):
+        if self.multipv == 0:
+            # Checkmate or stalemate: nothing to search.
+            self.on_update(0, [], True)
+            return
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            search = self.engine.analysis(self.board, chess.engine.Limit(depth=self.depth),
+                                          multipv=self.multipv)
+            self.search = search
+        latest = {}
+        reported_depth = 0
+        with search:
+            for info in search:
+                if self.stopped.is_set():
+                    return
+                if not {'pv', 'depth', 'score'} <= info.keys():
+                    continue
+                latest[info.get('multipv', 1)] = info
+                depth = info['depth']
+                # A depth is complete once every line has reached it.
+                if (depth > reported_depth and len(latest) == self.multipv and
+                        all(i['depth'] >= depth for i in latest.values())):
+                    reported_depth = depth
+                    self.on_update(depth, self.snapshot(latest), False)
+        if not self.stopped.is_set():
+            self.on_update(reported_depth, self.snapshot(latest), True)
+
+    def snapshot(self, latest):
+        return [line_payload(self.board, latest[k]) for k in sorted(latest)]
+
+class Analyzer:
+    """Runs at most one analysis request at a time, streaming it through EMIT.
+
+    EMIT(response_type, payload) sends one response line.  ENGINE_FOR(path,
+    role) returns an engine; it is injectable so tests need no engine.
+    """
+
+    def __init__(self, emit, engine_for=instantiate_engine):
+        self.emit = emit
+        self.engine_for = engine_for
+        self.analyses = []
+
+    def stop_all(self):
+        for analysis in self.analyses:
+            analysis.stop()
+        self.analyses = []
+
+    def start(self, req_id, fen, lines, depth, threats, engine_path):
+        self.stop_all()
+        board = chess.Board(fen)
+
+        def updater(kind):
+            def on_update(reached, payload_lines, done):
+                self.emit(':analysis', {'id': req_id, 'kind': kind, 'depth': reached,
+                                        'targetDepth': depth, 'done': done,
+                                        'lines': payload_lines})
+            return on_update
+
+        def on_error(message):
+            self.emit(':analysis-error', {'id': req_id, 'message': message})
+
+        analyses = [Analysis(self.engine_for(engine_path, 'lines'), board, depth, lines,
+                             updater('lines'), on_error)]
+        if threats:
+            if board.is_check():
+                # A null move is illegal in check: the side to move has no
+                # threat to face beyond the check itself.
+                self.emit(':analysis', {'id': req_id, 'kind': 'threat', 'depth': 0,
+                                        'targetDepth': depth, 'done': True, 'lines': [],
+                                        'reason': 'check'})
+            else:
+                threat_board = board.copy(stack=False)
+                threat_board.push(chess.Move.null())
+                analyses.append(Analysis(self.engine_for(engine_path, 'threat'), threat_board,
+                                         depth, 1, updater('threat'), on_error))
+        self.analyses = analyses
+        for analysis in analyses:
+            analysis.start()
+
+ANALYSIS_COMMANDS = (':analyze', ':stop', ':config-get', ':config-set')
+
+def generate_analysis_argparser():
+    argparser = argparse.ArgumentParser()
+    argparser.add_argument('-id', '--id', type=int, default=None,
+                           help='request id echoed on every response line.')
+    argparser.add_argument('-lines', '--lines', type=int, default=None,
+                           help='number of engine lines (multipv).')
+    argparser.add_argument('-depth', '--depth', type=int, default=None,
+                           help='target search depth.')
+    argparser.add_argument('-threats', '--threats', action='store_true',
+                           help='also search the null move for threats.')
+    argparser.add_argument('-engine', '--engine', type=str, default=None,
+                           help='path to a UCI engine.')
+    return argparser
+
+def require_option(request, name):
+    value = getattr(request.args, name)
+    if value is None:
+        raise ValueError(f'{request.command} needs -{name}')
+    return value
+
+def require_payload_type(request, payload_type):
+    if request.payload_type != payload_type:
+        raise ValueError(f'{request.command} needs payload type {payload_type}, got {request.payload_type}')
+
+def handle_analysis_request(analyzer, config_path, request):
+    """Carry out one analysis-mode REQUEST; raise on any bad request."""
+    if request.command == ':analyze':
+        require_payload_type(request, ':fen')
+        lines = require_option(request, 'lines')
+        depth = require_option(request, 'depth')
+        low, high = BOARD_CONFIG_RANGES['lines']
+        if not low <= lines <= high:
+            raise ValueError(f'-lines must be within {low}..{high}, got {lines}')
+        low, high = BOARD_CONFIG_RANGES['depth']
+        if not low <= depth <= high:
+            raise ValueError(f'-depth must be within {low}..{high}, got {depth}')
+        analyzer.start(require_option(request, 'id'), request.payload, lines, depth,
+                       request.args.threats, require_option(request, 'engine'))
+    elif request.command == ':stop':
+        analyzer.stop_all()
+    elif request.command == ':config-get':
+        analyzer.emit(':config', read_board_config(config_path))
+    elif request.command == ':config-set':
+        require_payload_type(request, ':json')
+        analyzer.emit(':config', write_board_config(config_path, json.loads(request.payload)))
+    else:
+        raise ValueError(f'unknown analysis command {request.command}')
+
+def make_emitter(out=None):
+    """Return EMIT(response_type, payload), which prints one line per call.
+
+    The search threads and the request loop all emit, so lines are written
+    under one lock and flushed whole.
+    """
+    lock = threading.Lock()
+    def emit(response_type, payload):
+        line = f':version {__version__} {response_type} {json.dumps(payload)}'
+        with lock:
+            print(line, file=out or sys.stdout, flush=True)
+    return emit
+
+def analysis_listen(config_path):
+    """Request loop of analysis mode."""
+    argparser = generate_analysis_argparser()
+    analyzer = Analyzer(make_emitter())
+    pgn_log_verbose("analysis: entering request loop config=%s", config_path)
+    for input_str in read_request_lines('analysis'):
+        request = parse_request(input_str, argparser, ANALYSIS_COMMANDS, 'analysis')
+        if request is None:
+            continue
+        try:
+            handle_analysis_request(analyzer, config_path, request)
+        except Exception as e:
+            pgn_log("analysis: request failed cmd=%s id=%s: %s\n%s",
+                    request.command, request.args.id, e, traceback.format_exc())
+            analyzer.emit(':analysis-error', {'id': request.args.id, 'command': request.command,
+                                              'message': str(e)})
+    analyzer.stop_all()
+    cleanup()
+
+###
 ### argument processing
 ###
 
@@ -344,7 +640,14 @@ if __name__ == '__main__':
                                 help='append [pygn-mode] log lines to PATH')
     startup_parser.add_argument('--debug', dest='debug', action='store_true',
                                 help='enable DEBUG-level logging to stderr')
+    startup_parser.add_argument('--analysis', dest='analysis', action='store_true',
+                                help='serve streaming engine analysis for the board')
+    startup_parser.add_argument('--config-file', dest='config_file', default=None,
+                                metavar='PATH',
+                                help='board settings file (analysis mode)')
     startup_args, _ = startup_parser.parse_known_args()
+    if startup_args.analysis and not startup_args.config_file:
+        startup_parser.error('--analysis needs --config-file')
 
     setup_logging(log_file=startup_args.log_file, debug=startup_args.debug)
     pgn_log("server starting version=%s interpreter=%s", __version__, sys.executable)
@@ -354,7 +657,10 @@ if __name__ == '__main__':
     print(f'Server started.')
     pgn_log("server ready version=%s", __version__)
 
-    listen()
+    if startup_args.analysis:
+        analysis_listen(startup_args.config_file)
+    else:
+        listen()
     pgn_log("server exiting")
 
 #
