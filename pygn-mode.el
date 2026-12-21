@@ -932,6 +932,43 @@ To produce a flag which takes no options, give a plist value of t."
   (when pygn-mode-server-stderr-buffer-name
     (get-buffer-create pygn-mode-server-stderr-buffer-name)))
 
+(defun pygn-mode--server-command (extra-args)
+  "Return the command line of a `pygn_server.py' process, with EXTRA-ARGS."
+  (append
+   (list pygn-mode-python-executable
+         "-u"
+         (expand-file-name "pygn_server.py" pygn-mode-script-directory)
+         "-")
+   extra-args
+   ;; Pass log file and debug flag to the server so its own
+   ;; [pygn-mode] log lines land in the same file as the
+   ;; Elisp-side log lines when pygn-mode-log-file is set.
+   (when pygn-mode-log-file
+     (list "--log-file"
+           (expand-file-name pygn-mode-log-file)))
+   (when (eq pygn-mode-debug 'verbose)
+     (list "--debug"))))
+
+(defun pygn-mode--make-process (&rest args)
+  "Call `make-process' with ARGS.  The single wrapper tests mock."
+  (apply #'make-process args))
+
+(defun pygn-mode--start-server-process (name extra-args &rest process-args)
+  "Start a `pygn_server.py' process called NAME with EXTRA-ARGS; return it.
+PROCESS-ARGS are further `make-process' keywords (:buffer, :filter, ...)."
+  (let ((process-environment (cl-copy-list process-environment)))
+    (when pygn-mode-pythonpath
+      (pygn-mode--set-python-path))
+    (setenv "PYTHONIOENCODING" "UTF-8")
+    (apply #'pygn-mode--make-process
+           :name name
+           :noquery t
+           :coding 'utf-8
+           :connection-type 'pipe
+           :stderr (or (pygn-mode--get-stderr-buffer) null-device)
+           :command (pygn-mode--server-command extra-args)
+           process-args)))
+
 (defun pygn-mode--server-start (&optional force)
   "Initialize `pygn-mode--server-process'.
 
@@ -946,32 +983,11 @@ Optionally FORCE recreation if the server already exists."
                   pygn-mode-script-directory
                   (if force "t" "nil"))
   (message "Initializing pygn-mode server process%s." (if force " (forcing)" ""))
-  (let ((process-environment (cl-copy-list process-environment)))
-    (when pygn-mode-pythonpath
-      (pygn-mode--set-python-path))
-    (setenv "PYTHONIOENCODING" "UTF-8")
-    (setq pygn-mode--server-buffer (get-buffer-create pygn-mode--server-buffer-name))
-    (setq pygn-mode--server-process
-          (make-process :name "pygn-mode-server"
-                        :buffer pygn-mode--server-buffer
-                        :noquery t
-                        :sentinel #'ignore
-                        :coding 'utf-8
-                        :connection-type 'pipe
-                        :stderr (or (pygn-mode--get-stderr-buffer) null-device)
-                        :command (append
-                                  (list pygn-mode-python-executable
-                                        "-u"
-                                        (expand-file-name "pygn_server.py" pygn-mode-script-directory)
-                                        "-")
-                                  ;; Pass log file and debug flag to the server so its own
-                                  ;; [pygn-mode] log lines land in the same file as the
-                                  ;; Elisp-side log lines when pygn-mode-log-file is set.
-                                  (when pygn-mode-log-file
-                                    (list "--log-file"
-                                          (expand-file-name pygn-mode-log-file)))
-                                  (when (eq pygn-mode-debug 'verbose)
-                                    (list "--debug"))))))
+  (setq pygn-mode--server-buffer (get-buffer-create pygn-mode--server-buffer-name))
+  (setq pygn-mode--server-process
+        (pygn-mode--start-server-process "pygn-mode-server" nil
+                                         :buffer pygn-mode--server-buffer
+                                         :sentinel #'ignore))
   (let ((startup-response (pygn-mode--server-receive)))
     (if (string-match-p (regexp-quote "Server started.") startup-response)
         (pygn-mode--log "server-start: server ready pid=%s"
@@ -1004,20 +1020,25 @@ data payload, and :PAYLOAD may contain arbitrary data."
     (error "The pygn-mode server is not running -- cannot send a message"))
   (pygn-mode--log-verbose "server-send: cmd=%s payload-type=%s payload-len=%d"
                            command payload-type (length payload))
-  (setq payload (replace-regexp-in-string "\n" "\\\\n" payload))
-  (setq payload (replace-regexp-in-string "[\n\r]*$" "\n" payload))
   (process-send-string
    pygn-mode--server-process
-   (mapconcat #'identity
-              (list
-               (symbol-name :version)
-               pygn-mode-version
-               (symbol-name command)
-               (pygn-mode--opts-to-argparse options)
-               "--"
-               (symbol-name payload-type)
-               payload)
-              " ")))
+   (pygn-mode--format-request command options payload-type payload)))
+
+(defun pygn-mode--format-request (command options payload-type payload)
+  "Return the one-line server request for COMMAND, OPTIONS, PAYLOAD-TYPE, PAYLOAD.
+The arguments are as documented at `pygn-mode--server-send'."
+  (setq payload (replace-regexp-in-string "\n" "\\\\n" payload))
+  (setq payload (replace-regexp-in-string "[\n\r]*$" "\n" payload))
+  (mapconcat #'identity
+             (list
+              (symbol-name :version)
+              pygn-mode-version
+              (symbol-name command)
+              (pygn-mode--opts-to-argparse options)
+              "--"
+              (symbol-name payload-type)
+              payload)
+             " "))
 
 (defun pygn-mode--server-receive (&optional needs-engine)
   "Receive a response after `pygn-mode--server-send'.
@@ -1094,37 +1115,47 @@ The request is denoted by COMMAND."
        :payload       pgn))))
 
 ;; it is a bit muddy that the parser is permitted to restart the server
+(defun pygn-mode--split-response (response)
+  "Split server RESPONSE into the list (VERSION TYPE PAYLOAD).
+
+VERSION is the response's version string, or nil when the response has
+no :version.  TYPE is a keyword and PAYLOAD a string; both are nil when
+the part after the version is malformed.  An empty RESPONSE signals."
+  (save-match-data
+    (setq response (replace-regexp-in-string "\n+\\'" "" response))
+    (when (string= "" response)
+      (error "Bad response from `pygn-mode' server -- empty response"))
+    (if (not (string-match "\\`:version\\s-+\\(\\S-+\\)\\s-+\\(.*\\)" response))
+        (list nil nil nil)
+      (let ((version (match-string 1 response))
+            (rest (match-string 2 response)))
+        (if (string-match "\\`\\(:\\S-+\\)\\(.*\\)" rest)
+            (list version
+                  (intern (match-string 1 rest))
+                  (replace-regexp-in-string "\\`\s-*" "" (match-string 2 rest)))
+          (list version nil nil))))))
+
 (defun pygn-mode--parse-response (response)
   "Parse RESPONSE string into a list of payload-id and payload.
 
 Restart `pygn-mode--server-process' if the response version string does
 not match the client."
-  (let ((response-version nil))
-    (save-match-data
-      (setq response (replace-regexp-in-string "\n+\\'" "" response))
-      (when (string= "" response)
-        (error "Bad response from `pygn-mode' server -- empty response"))
-      (unless (string-match
-               "\\`:version\\s-+\\(\\S-+\\)\\s-+\\(.*\\)" response)
-        (pygn-mode--log "parse-response: no :version in response=%S restarting" response)
-        (pygn-mode--server-start 'force)
-        (error "Bad response from `pygn-mode' server -- no :version.  Attempted restart"))
-      (setq response-version (match-string 1 response))
-      (setq response (match-string 2 response))
-      (unless (equal response-version pygn-mode-version)
-        (pygn-mode--log "parse-response: version mismatch expected=%s got=%s restarting"
-                        pygn-mode-version response-version)
-        (pygn-mode--server-start 'force)
-        (error "Bad response from `pygn-mode' server -- unexpected :version value: '%s'.  Attempted restart" response-version))
-      (unless (string-match
-               "\\`\\(:\\S-+\\)\\(.*\\)" response)
-        (pygn-mode--log "parse-response: malformed response=%S" response)
-        (error "Bad response from `pygn-mode' server"))
-      (let ((parsed (list (intern (match-string 1 response))
-                          (replace-regexp-in-string "\\`\s-*" "" (match-string 2 response)))))
-        (pygn-mode--log-verbose "parse-response: type=%s payload-len=%d"
-                                 (car parsed) (length (cadr parsed)))
-        parsed))))
+  (pcase-let ((`(,response-version ,type ,payload) (pygn-mode--split-response response)))
+    (unless response-version
+      (pygn-mode--log "parse-response: no :version in response=%S restarting" response)
+      (pygn-mode--server-start 'force)
+      (error "Bad response from `pygn-mode' server -- no :version.  Attempted restart"))
+    (unless (equal response-version pygn-mode-version)
+      (pygn-mode--log "parse-response: version mismatch expected=%s got=%s restarting"
+                      pygn-mode-version response-version)
+      (pygn-mode--server-start 'force)
+      (error "Bad response from `pygn-mode' server -- unexpected :version value: '%s'.  Attempted restart" response-version))
+    (unless type
+      (pygn-mode--log "parse-response: malformed response=%S" response)
+      (error "Bad response from `pygn-mode' server"))
+    (pygn-mode--log-verbose "parse-response: type=%s payload-len=%d"
+                            type (length payload))
+    (list type payload)))
 
 ;; multi-node adaptation of tree-sitter-node-at-pos
 (defun pygn-mode--named-nodes-at-pos (&optional type pos)
