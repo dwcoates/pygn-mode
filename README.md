@@ -153,7 +153,9 @@ of each game starting with an `[Event "?"]` tagpair.
 
 ## Engine Analysis on the Board
 
-The graphical board has an analysis panel beside it:
+Left of the graphical board is the list of games in the PGN file being
+viewed; click one to jump to it.  Right of the board, the analysis panel takes
+the remaining width:
 
  * **Engine** switch: streams engine lines for the shown position, updating at each depth
  * **Best move**: an arrow for the first move of the top line
