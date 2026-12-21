@@ -34,6 +34,7 @@ import atexit
 import shlex
 import logging
 import traceback
+import collections
 import json
 
 import chess.pgn
@@ -175,6 +176,85 @@ CALLBACKS = {
     ':pgn-to-last-move-info': pgn_to_last_move_info_callback,
 }
 
+REQUEST_RE = re.compile(r'\A:version\s+(\S+)\s+(:\S+)(.*?)\s+--\s+(:\S+)\s+(\S.*)\n')
+
+Request = collections.namedtuple('Request', ['command', 'args', 'payload_type', 'payload'])
+
+def parse_request(input_str, argparser, commands, where):
+    """Parse one request line into a Request, or log why not and return None.
+
+    COMMANDS is the collection of commands this loop accepts; WHERE names
+    the loop in log lines.
+    """
+    match = REQUEST_RE.search(input_str)
+    if not match:
+        pgn_log("%s: could not parse request: %r", where, input_str[:200])
+        return None
+    [req_version,
+     req_command,
+     req_options,
+     req_payload_type,
+     req_payload] = match.groups()
+
+    pgn_log_verbose("%s: cmd=%s payload-type=%s payload-len=%d",
+                    where, req_command, req_payload_type, len(req_payload))
+
+    if not req_version == __version__:
+        pgn_log("%s: version mismatch expected=%s got=%s",
+                where, __version__, req_version)
+        return None
+
+    # Command code for handling input.
+    if req_command not in commands:
+        pgn_log("%s: unknown command=%s", where, req_command)
+        return None
+
+    # Options to modify operation of the command.
+    # WHY: argparse reports bad options by raising SystemExit, which
+    # "except Exception" misses; uncaught, one bad request would end the server.
+    try:
+        args = argparser.parse_args(shlex.split(req_options))
+    except (Exception, SystemExit) as e:
+        pgn_log("%s: bad request options=%r error=%s", where, req_options, e)
+        return None
+
+    return Request(req_command, args, req_payload_type, req_payload)
+
+def replay_pgn(pgn):
+    """Return (game, board, last_move, last_fen) after PGN's mainline.
+
+    PGN has its newlines escaped as the two characters backslash-n, as on the
+    wire.  last_move is False when no move was played.  Raises ValueError
+    when the PGN holds no game.
+    """
+    pgn = re.sub(r'\\n', '\n', pgn) + '\n\n'
+    game = chess.pgn.read_game(io.StringIO(pgn))
+    if game is None:
+        raise ValueError('chess.pgn.read_game returned None')
+    board = game.board()
+    last_move = False
+    last_fen = board.fen()
+    for move in game.mainline_moves():
+        last_move = move
+        last_fen = board.fen()
+        board.push(move)
+    return game, board, last_move, last_fen
+
+def read_request_lines(where):
+    """Yield each non-blank line of stdin until EOF."""
+    while True:
+        input_str = sys.stdin.readline()
+
+        # TODO: test readline and empty-line handling on Windows
+        # Handle terminating characters and garbage.
+        if len(input_str) == 0:
+            pgn_log_verbose("%s: EOF received, shutting down", where)
+            return
+        if input_str == '\n':
+            continue
+        pgn_log_verbose("%s: request received len=%d", where, len(input_str))
+        yield input_str
+
 def listen():
     """
     Listen for messages on stdin and send response data on stdout.
@@ -183,85 +263,30 @@ def listen():
     argparser = generate_argparser()
     pgn_log_verbose("listen: entering request loop")
 
-    while True:
-        input_str = sys.stdin.readline()
-
-        # TODO: test readline and empty-line handling on Windows
-        # Handle terminating characters and garbage.
-        if len(input_str) == 0:
-            # eof
-            pgn_log_verbose("listen: EOF received, shutting down")
-            cleanup()
-            break
-        if input_str == '\n':
-            continue
-
-        pgn_log_verbose("listen: request received len=%d", len(input_str))
-
-        # Parse request.
-        match = re.compile(r'\A:version\s+(\S+)\s+(:\S+)(.*?)\s+--\s+(:\S+)\s+(\S.*)\n').search(input_str)
-        if not match:
-            pgn_log("listen: could not parse request: %r", input_str[:200])
-            continue
-        [req_version,
-         req_command,
-         req_options,
-         req_payload_type,
-         req_payload] = match.groups()
-
-        pgn_log_verbose("listen: cmd=%s payload-type=%s payload-len=%d",
-                        req_command, req_payload_type, len(req_payload))
-
-        if not req_version == __version__:
-            pgn_log("listen: version mismatch expected=%s got=%s",
-                    __version__, req_version)
-            continue
-
-        # Command code for handling input.
-        if req_command not in CALLBACKS:
-            pgn_log("listen: unknown command=%s", req_command)
-            continue
-
-        # Options to modify operation of the command.
-        try:
-            args = argparser.parse_args(shlex.split(req_options))
-        except Exception as e:
-            pgn_log("listen: bad request options=%r error=%s", req_options, e)
+    for input_str in read_request_lines('listen'):
+        request = parse_request(input_str, argparser, CALLBACKS, 'listen')
+        if request is None:
             continue
 
         # :payload-type is for future extensibility, currently always :pgn
-        if not req_payload_type == ':pgn':
-            pgn_log("listen: unknown payload-type=%s", req_payload_type)
+        if not request.payload_type == ':pgn':
+            pgn_log("listen: unknown payload-type=%s", request.payload_type)
             continue
 
         # Build game board.
-        pgn = req_payload
-        pgn = re.sub(r'\\n', '\n', pgn)
-        pgn = pgn + '\n\n'
         try:
-            game = chess.pgn.read_game(io.StringIO(pgn))
-            if game is None:
-                pgn_log("listen: chess.pgn.read_game returned None for cmd=%s", req_command)
-                continue
+            game, board, last_move, last_fen = replay_pgn(request.payload)
         except Exception as e:
             pgn_log("listen: PGN parse error cmd=%s: %s\n%s",
-                    req_command, e, traceback.format_exc())
+                    request.command, e, traceback.format_exc())
             continue
-
-        board = game.board()
-        last_move = False
-        last_fen = board.fen()
-        for move in game.mainline_moves():
-            last_move = move
-            last_fen = board.fen()
-            board.push(move)
 
         # Compute response.
         try:
-            response = CALLBACKS[req_command](game, board, last_move, last_fen, args)
+            response = CALLBACKS[request.command](game, board, last_move, last_fen, request.args)
         except Exception as e:
             pgn_log("listen: callback error cmd=%s: %s\n%s",
-                    req_command, e, traceback.format_exc())
+                    request.command, e, traceback.format_exc())
             continue
 
         # Send response to client.
@@ -269,6 +294,7 @@ def listen():
             pgn_log_verbose("listen: sending response type=%s len=%d",
                             response.split()[0] if response else '-', len(response))
             print(f':version {__version__} {response}')
+    cleanup()
 
 ###
 ### argument processing

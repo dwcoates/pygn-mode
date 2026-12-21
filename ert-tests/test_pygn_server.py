@@ -14,13 +14,61 @@ import pygn_server
 def run(callback, pgn, *argv):
     """Replay PGN the way pygn_server.listen() does and call CALLBACK."""
     args = pygn_server.generate_argparser().parse_args(list(argv))
-    game = chess.pgn.read_game(io.StringIO(pgn + '\n\n'))
-    board = game.board()
-    last_move, last_fen = False, board.fen()
-    for move in game.mainline_moves():
-        last_move, last_fen = move, board.fen()
-        board.push(move)
-    return callback(game, board, last_move, last_fen, args)
+    return callback(*pygn_server.replay_pgn(pgn), args)
+
+
+class CapturedLog:
+    """Collect pgn_log/pgn_log_verbose records instead of writing them."""
+    def __enter__(self):
+        self.records = []
+        self.saved = pygn_server.pgn_log, pygn_server.pgn_log_verbose
+        pygn_server.pgn_log = lambda msg, *a: self.records.append(msg % a)
+        pygn_server.pgn_log_verbose = lambda msg, *a: None
+        return self.records
+    def __exit__(self, *exc):
+        pygn_server.pgn_log, pygn_server.pgn_log_verbose = self.saved
+        return False
+
+
+class ParseRequestTest(unittest.TestCase):
+    def parse(self, line, commands=(':pgn-to-fen',)):
+        return pygn_server.parse_request(line, pygn_server.generate_argparser(),
+                                         commands, 'test')
+
+    def test_parses_a_request(self):
+        v = pygn_server.__version__
+        req = self.parse(f':version {v} :pgn-to-fen -flipped -- :pgn 1. e4 *\n')
+        self.assertEqual(req.command, ':pgn-to-fen')
+        self.assertTrue(req.args.flipped)
+        self.assertEqual((req.payload_type, req.payload), (':pgn', '1. e4 *'))
+
+    def test_rejections_are_logged(self):
+        v = pygn_server.__version__
+        cases = [
+            ('garbage\n', 'could not parse'),
+            (':version 0.0.1 :pgn-to-fen -- :pgn x\n', 'version mismatch'),
+            (f':version {v} :nope -- :pgn x\n', 'unknown command=:nope'),
+            (f':version {v} :pgn-to-fen -bogus -- :pgn x\n', 'bad request options'),
+        ]
+        for line, expected in cases:
+            with self.subTest(expected=expected), CapturedLog() as log:
+                with contextlib_stderr():
+                    self.assertIsNone(self.parse(line))
+                self.assertTrue(any(expected in r for r in log), log)
+
+
+class ReplayPgnTest(unittest.TestCase):
+    def test_unescapes_newlines_and_tracks_last_move(self):
+        game, board, last_move, last_fen = pygn_server.replay_pgn('[Event "?"]\\n\\n1. e4 e5 *')
+        self.assertEqual(game.headers['Event'], '?')
+        self.assertEqual(last_move.uci(), 'e7e5')
+        self.assertTrue(last_fen.startswith('rnbqkbnr/pppppppp/8/8/4P3/'))
+        self.assertEqual(board.fullmove_number, 2)
+
+    def test_no_moves(self):
+        _game, board, last_move, last_fen = pygn_server.replay_pgn('*')
+        self.assertIs(last_move, False)
+        self.assertEqual(board.fen(), last_fen)
 
 
 class BoardStateTest(unittest.TestCase):
