@@ -365,6 +365,22 @@ class AnalyzerTest(unittest.TestCase):
             pygn_server.read_board_config(self.config)
 
 
+class CheckBoardRangeTest(unittest.TestCase):
+    def test_bounds_are_inclusive(self):
+        for key, (low, high) in pygn_server.BOARD_CONFIG_RANGES.items():
+            with self.subTest(key=key):
+                self.assertEqual(pygn_server.check_board_range(key, low, 'x'), low)
+                self.assertEqual(pygn_server.check_board_range(key, high, 'x'), high)
+                with self.assertRaisesRegex(ValueError, f'x must be within {low}..{high}'):
+                    pygn_server.check_board_range(key, high + 1, 'x')
+
+    def test_request_and_config_share_the_check(self):
+        # Both entry points must reject the same out-of-range values.
+        bad = dict(pygn_server.INITIAL_BOARD_CONFIG, lines=6)
+        with self.assertRaisesRegex(ValueError, 'within 1..5'):
+            pygn_server.validate_board_config(bad)
+
+
 class EmitterTest(unittest.TestCase):
     def test_one_flushed_line_per_emit(self):
         out = io.StringIO()

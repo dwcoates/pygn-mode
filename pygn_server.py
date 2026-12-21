@@ -321,6 +321,13 @@ INITIAL_BOARD_CONFIG = {'analysis': False, 'lines': 3, 'depth': 20,
 
 BOARD_CONFIG_RANGES = {'lines': (1, 5), 'depth': (1, 60)}
 
+def check_board_range(key, value, what):
+    """Return VALUE when it lies within BOARD_CONFIG_RANGES[KEY]; else raise ValueError naming WHAT."""
+    low, high = BOARD_CONFIG_RANGES[key]
+    if not low <= value <= high:
+        raise ValueError(f'{what} must be within {low}..{high}, got {value}')
+    return value
+
 def validate_board_config(value):
     """Return VALUE as a board config dict; raise ValueError on any mismatch."""
     if not isinstance(value, dict):
@@ -331,9 +338,8 @@ def validate_board_config(value):
         # WHY: bool is a subclass of int, so compare types exactly.
         if type(value[key]) is not type(initial):
             raise ValueError(f'board config {key!r} must be {type(initial).__name__}, got {value[key]!r}')
-    for key, (low, high) in BOARD_CONFIG_RANGES.items():
-        if not low <= value[key] <= high:
-            raise ValueError(f'board config {key!r} must be within {low}..{high}, got {value[key]}')
+    for key in BOARD_CONFIG_RANGES:
+        check_board_range(key, value[key], f'board config {key!r}')
     return dict(value)
 
 def read_board_config(path):
@@ -540,14 +546,8 @@ def handle_analysis_request(analyzer, config_path, request):
     """Carry out one analysis-mode REQUEST; raise on any bad request."""
     if request.command == ':analyze':
         require_payload_type(request, ':fen')
-        lines = require_option(request, 'lines')
-        depth = require_option(request, 'depth')
-        low, high = BOARD_CONFIG_RANGES['lines']
-        if not low <= lines <= high:
-            raise ValueError(f'-lines must be within {low}..{high}, got {lines}')
-        low, high = BOARD_CONFIG_RANGES['depth']
-        if not low <= depth <= high:
-            raise ValueError(f'-depth must be within {low}..{high}, got {depth}')
+        lines = check_board_range('lines', require_option(request, 'lines'), '-lines')
+        depth = check_board_range('depth', require_option(request, 'depth'), '-depth')
         analyzer.start(require_option(request, 'id'), request.payload, lines, depth,
                        request.args.threats, require_option(request, 'engine'))
     elif request.command == ':stop':
