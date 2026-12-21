@@ -1582,6 +1582,25 @@ consumes."
                  nil)))
       (nav-flash-show beg end))))
 
+(defun pygn-mode--map-games (function)
+  "Call FUNCTION on each game of the buffer, in order; return the results.
+FUNCTION receives the game's node and its header node, which is nil for a
+game with no headers."
+  (let* ((results nil)
+         (root-node (tsc-root-node tree-sitter-tree))
+         (max-count (tsc-count-children root-node))
+         (index 0)
+         (game-node nil))
+    (while (< index max-count)
+      (setq game-node (tsc-get-nth-child root-node index))
+      (cl-incf index)
+      (when (and game-node (eq 'game (tsc-node-type game-node)))
+        (push (funcall function game-node
+                       (tree-sitter-node-at-pos 'header
+                                                (tsc-node-start-position game-node)))
+              results)))
+    (nreverse results)))
+
 (defun pygn-mode-all-header-coordinates ()
   "Find PGN headers for all games in the buffer.
 
@@ -1590,32 +1609,20 @@ strings from header tagpairs of games, and POS is the starting position of a
 game in the buffer.
 
 For use in `pygn-mode-ivy-jump-to-game-by-any-header'."
-  (let* ((header-coordinates nil)
-         (root-node (tsc-root-node tree-sitter-tree))
-         (max-count (tsc-count-children root-node))
-         (index 0)
-         (game-node nil)
-         (header-node nil))
-    (while (< index max-count)
-      (setq game-node (tsc-get-nth-child root-node index))
-      (cl-incf index)
-      (when (and game-node (eq 'game (tsc-node-type game-node)))
-        (setq header-node
-              (tree-sitter-node-at-pos 'header
-                                       (tsc-node-start-position game-node)))
-        (when header-node
-          (push (cons (replace-regexp-in-string
-                       "\\`\\s-+" ""
-                       (replace-regexp-in-string
-                        "\\s-+\\'" ""
-                        (replace-regexp-in-string
-                         "[\r\n]" " "
-                         (replace-regexp-in-string
-                          "^\\[\\S-+\\s-+\"[?.]*\"\\]" ""
-                          (tsc-node-text header-node)))))
-                      (tsc-node-start-position header-node))
-                header-coordinates))))
-    (nreverse header-coordinates)))
+  (delq nil
+        (pygn-mode--map-games
+         (lambda (_game-node header-node)
+           (when header-node
+             (cons (replace-regexp-in-string
+                    "\\`\\s-+" ""
+                    (replace-regexp-in-string
+                     "\\s-+\\'" ""
+                     (replace-regexp-in-string
+                      "[\r\n]" " "
+                      (replace-regexp-in-string
+                       "^\\[\\S-+\\s-+\"[?.]*\"\\]" ""
+                       (tsc-node-text header-node)))))
+                   (tsc-node-start-position header-node)))))))
 
 (defun pygn-mode-fen-coordinates ()
   "Find PGN FEN headers for all games in the buffer.

@@ -2777,6 +2777,29 @@
   (pygn-mode-test-with-string ""
     (should-not (pygn-mode-pgn-at-pos-as-if-variation (point)))))
 
+;;; pygn-mode--map-games
+
+(ert-deftest pygn-mode--map-games-01 nil
+  "`pygn-mode--map-games' visits each game in order with its header node."
+  (pygn-mode-test-with-string "[Event \"A\"]\n\n1. e4 *\n\n[Event \"B\"]\n\n1. d4 *\n"
+    (should (equal '((game . "[Event \"A\"]") (game . "[Event \"B\"]"))
+                   (pygn-mode--map-games
+                    (lambda (game header)
+                      (cons (tsc-node-type game) (string-trim (tsc-node-text header)))))))))
+
+(ert-deftest pygn-mode--map-games-02 nil
+  "`pygn-mode--map-games' skips top-level nodes that are not games (here a parse error)."
+  (pygn-mode-test-with-string "1. e4 *\n"
+    (should-not (pygn-mode--map-games (lambda (game _header) game)))))
+
+(ert-deftest pygn-mode-all-header-coordinates-and-map-games-share-shape nil
+  "`pygn-mode-all-header-coordinates' is built on `pygn-mode--map-games'."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode--map-games)
+               (lambda (_f) (setq called t) nil)))
+      (should-not (pygn-mode-all-header-coordinates)))
+    (should called)))
+
 ;;; pygn-mode-all-header-coordinates
 
 (ert-deftest pygn-mode-all-header-coordinates-01 nil
