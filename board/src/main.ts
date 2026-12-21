@@ -1,5 +1,6 @@
 // Entry point.  pygn-mode calls, via xwidget-webkit-execute-script:
 //   pygnBoard.setState(<BoardState>)       a new position to show
+//   pygnBoard.setGames(<GamesList>)        the PGN buffer's games
 //   pygnBoard.setConfig(<BoardConfig>)     the saved settings (and echoes)
 //   pygnBoard.onAnalysis(<AnalysisUpdate>) streamed engine output
 //   pygnBoard.onAnalysisError(<error>)
@@ -10,6 +11,7 @@
 import { AnalysisController, PageMessage, PvMove } from './analysis';
 import { Arrow } from './arrows';
 import { Board } from './board';
+import { GamesPanel, validateGames } from './games';
 import { BoardState, validateState } from './model';
 import { Panel } from './panel';
 
@@ -45,6 +47,8 @@ function loudly(f: () => void): void {
 }
 
 const app = document.getElementById('app')!;
+const handler = emacsHandler();
+const gamesPanel = new GamesPanel(app, handler ? (index) => post({ kind: 'goto-game', index }) : null);
 const boardWrap = document.createElement('div');
 boardWrap.className = 'board-wrap';
 app.appendChild(boardWrap);
@@ -54,7 +58,6 @@ banner.className = 'preview-banner';
 banner.textContent = 'Previewing engine line · click or Esc to return';
 board.element.appendChild(banner);
 
-const handler = emacsHandler();
 let position: BoardState | null = null;
 let preview: PvMove | null = null;
 
@@ -127,6 +130,9 @@ document.addEventListener('keydown', (e) => {
       controller.setPosition(position);
       render();
     });
+  },
+  setGames(value: unknown): void {
+    loudly(() => gamesPanel.render(validateGames(value)));
   },
   setConfig(value: unknown): void {
     loudly(() => controller.setConfig(value));

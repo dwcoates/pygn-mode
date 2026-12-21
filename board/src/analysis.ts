@@ -58,6 +58,7 @@ export const DEPTH_RANGE: [number, number] = [1, 60];
 export type PageMessage =
   | { kind: 'analyze'; id: number; fen: string; lines: number; depth: number; threats: boolean }
   | { kind: 'stop' }
+  | { kind: 'goto-game'; index: number }
   | { kind: 'config-get' }
   | { kind: 'config-set'; config: BoardConfig };
 

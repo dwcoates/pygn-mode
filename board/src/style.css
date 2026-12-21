@@ -8,29 +8,44 @@ html, body {
 }
 
 #app {
+  /* Games | board | engine panel.  The board column is as wide as the
+     window is tall, and the panel takes all the rest. */
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: 220px auto minmax(240px, 1fr);
+  grid-template-rows: 100%;
+  grid-template-areas: "games board panel";
   font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
   color: #e8e6e3;
 }
 
-/* A tall window stacks the panel under the board. */
-@media (max-aspect-ratio: 6/5) {
-  #app { flex-direction: column; }
-  .panel { width: auto !important; height: 38%; border-left: none !important; border-top: 1px solid #3c3a37; }
-}
+.games { grid-area: games; }
+.panel { grid-area: panel; }
 
 .board-wrap {
-  /* The board is the largest square that fits what the panel leaves. */
-  flex: 1 1 auto;
+  grid-area: board;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  /* Leave the side columns their minimum widths on a narrow window. */
+  max-width: calc(100vw - 220px - 240px);
   min-width: 0;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   container-type: size;
+}
+
+/* A window too narrow for three columns puts the board on top. */
+@media (max-aspect-ratio: 8/5) {
+  #app {
+    grid-template-columns: 200px 1fr;
+    grid-template-rows: 62% 38%;
+    grid-template-areas: "board board" "games panel";
+  }
+  .board-wrap { aspect-ratio: auto; width: 100%; max-width: none; }
+  .panel, .games { border-top: 1px solid #3c3a37; }
 }
 
 .board {
@@ -99,8 +114,6 @@ html, body {
 .board.previewing { cursor: pointer; }
 
 .panel {
-  flex: 0 0 auto;
-  width: 300px;
   display: flex;
   flex-direction: column;
   background: #262421;
@@ -161,7 +174,31 @@ html, body {
 .field input { width: 44px; }
 button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default; }
 
-.panel-body { overflow-y: auto; padding: 6px 0; }
+.panel-body { overflow-y: auto; padding: 6px 0; flex: 1 1 auto; min-height: 0; }
+
+.games {
+  display: flex;
+  flex-direction: column;
+  background: #262421;
+  border-right: 1px solid #3c3a37;
+  min-height: 0;
+  min-width: 0;
+}
+.games-title {
+  padding: 10px 12px;
+  background: #21201d;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.games-list { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+.game { padding: 6px 12px; border-bottom: 1px solid #2f2d2a; }
+.game.pickable { cursor: pointer; }
+.game.pickable:hover { background: #2f2d2a; }
+.game.current { background: #3d4a2b; box-shadow: inset 3px 0 0 #81b64c; }
+.game .players { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.game .detail { color: #8b8987; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .line {
   display: flex;
   align-items: baseline;
