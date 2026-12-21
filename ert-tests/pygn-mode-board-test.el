@@ -132,12 +132,14 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
                   (lambda (_b fit) (push (list 'display fit) steps)))
                  ((symbol-function 'pygn-mode-xwidget-fit-to-window)
                   (lambda (b) (push (list 'fit (buffer-name b)) steps)))
-                 ((symbol-function 'pygn-mode-xwidget-push-state)
-                  (lambda (b json) (push (list 'push (buffer-name b) json) steps))))
+                 ((symbol-function 'pygn-mode--board-games-json)
+                  (lambda (_source _pos) "{games}"))
+                 ((symbol-function 'pygn-mode-xwidget-push)
+                  (lambda (b function json) (push (list 'push (buffer-name b) function json) steps))))
          ,@body))))
 
 (ert-deftest pygn-mode-display-xwidget-board-at-pos-01 nil
-  "The xwidget board is ensured, displayed unfitted, fitted, then given the state."
+  "The xwidget board is ensured, displayed unfitted, fitted, then given games and state."
   (pygn-mode-board-test-with-xwidget-mocks
     (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 e5 *\n"
       (search-forward "e4")
@@ -145,8 +147,17 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
     (let ((name pygn-mode-board-buffer-name))
       (should (equal `(require
                        (state "[Event \"?\"]\n\n1.e4 *\n")
-                       (ensure ,name pygn-mode--board-on-page-message) (display nil) (fit ,name) (push ,name "{state}"))
+                       (ensure ,name pygn-mode--board-on-page-message) (display nil) (fit ,name)
+                       (push ,name "setGames" "{games}") (push ,name "setState" "{state}"))
                      (reverse steps))))))
+
+(ert-deftest pygn-mode-display-xwidget-board-at-pos-05 nil
+  "The displaying buffer becomes the board's source buffer."
+  (pygn-mode-board-test-with-xwidget-mocks
+    (let ((pygn-mode--board-source-buffer nil))
+      (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+        (pygn-mode-display-xwidget-board-at-pos (point))
+        (should (eq (current-buffer) pygn-mode--board-source-buffer))))))
 
 (ert-deftest pygn-mode-display-xwidget-board-at-pos-02 nil
   "Unsupported xwidgets abort before any server query or buffer change."
@@ -173,7 +184,7 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
     (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 e5 *\n"
       (pygn-mode-display-xwidget-board-at-pos (point-min))
       (pygn-mode-display-xwidget-board-at-pos (point-max)))
-    (let ((pushes (cl-remove-if-not (lambda (s) (eq 'push (car-safe s))) steps)))
+    (let ((pushes (cl-remove-if-not (lambda (s) (and (consp s) (equal "setState" (nth 2 s)))) steps)))
       (should (= 2 (length pushes)))
       (should (equal (nth 1 (car pushes)) (nth 1 (cadr pushes)))))))
 
@@ -196,36 +207,42 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
 ;;; pygn-mode-display-board-at-pos
 
 (ert-deftest pygn-mode-display-board-at-pos-01 nil
-  "A graphical display gets the xwidget board."
+  "A graphical display gets the xwidget board for the PGN at POS of this buffer."
   (let (called)
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-              ((symbol-function 'pygn-mode-display-xwidget-board-at-pos)
-               (lambda (pos) (setq called (list 'xwidget pos))))
-              ((symbol-function 'pygn-mode-display-text-board-at-pos)
-               (lambda (pos) (setq called (list 'text pos)))))
-      (pygn-mode-display-board-at-pos 7)
-      (should (equal '(xwidget 7) called)))))
+              ((symbol-function 'pygn-mode--display-xwidget-board)
+               (lambda (pgn source pos) (setq called (list 'xwidget pgn source pos))))
+              ((symbol-function 'pygn-mode--display-text-board)
+               (lambda (pgn) (setq called (list 'text pgn)))))
+      (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+        (search-forward "e4")
+        (pygn-mode-display-board-at-pos (point))
+        (should (equal (list 'xwidget (pygn-mode--pgn-at-pos-or-stub (point)) (current-buffer) (point))
+                       called))))))
 
 (ert-deftest pygn-mode-display-board-at-pos-02 nil
   "A non-graphical display gets the text board."
   (let (called)
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil))
-              ((symbol-function 'pygn-mode-display-xwidget-board-at-pos)
-               (lambda (pos) (setq called (list 'xwidget pos))))
-              ((symbol-function 'pygn-mode-display-text-board-at-pos)
-               (lambda (pos) (setq called (list 'text pos)))))
-      (pygn-mode-display-board-at-pos 7)
-      (should (equal '(text 7) called)))))
+              ((symbol-function 'pygn-mode--display-xwidget-board)
+               (lambda (&rest _) (setq called 'xwidget)))
+              ((symbol-function 'pygn-mode--display-text-board)
+               (lambda (_pgn) (setq called 'text))))
+      (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+        (pygn-mode-display-board-at-pos (point)))
+      (should (eq 'text called)))))
 
 (ert-deftest pygn-mode-display-board-at-pos-03 nil
-  "A graphical display without xwidgets signals a `user-error' and shows no SVG."
+  "A graphical display without xwidgets signals a `user-error' and shows no other board."
   (let ((called nil))
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
               ((symbol-function 'pygn-mode-xwidget--api-available-p) (lambda () nil))
-              ((symbol-function 'pygn-mode-display-text-board-at-pos)
-               (lambda (_pos) (setq called t))))
+              ((symbol-function 'pygn-mode-pgn-to-board-state) (lambda (_pgn) (setq called 'server)))
+              ((symbol-function 'pygn-mode--display-text-board)
+               (lambda (_pgn) (setq called 'text))))
       (pygn-mode-test-with-captured-log log
-        (should-error (pygn-mode-display-board-at-pos 1) :type 'user-error)
+        (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+          (should-error (pygn-mode-display-board-at-pos 1) :type 'user-error))
         (should (pygn-mode-test-log-matches-p log "xwidget: unsupported")))
       (should-not called))))
 
@@ -243,15 +260,151 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
     (should (equal '((4 nil) (4 t)) shown))))
 
 (ert-deftest pygn-mode-display-variation-board-at-pos-01 nil
-  "`pygn-mode-display-variation-board-at-pos' displays the board at the end of the variation PGN."
+  "`pygn-mode-display-variation-board-at-pos' shows the variation's PGN, standing for POS in this buffer."
   (let (shown)
-    (cl-letf (((symbol-function 'pygn-mode-display-board-at-pos)
-               (lambda (pos) (setq shown (cons pos (buffer-string))))))
+    (cl-letf (((symbol-function 'pygn-mode--display-board-pgn)
+               (lambda (pgn source pos) (setq shown (list pgn source pos)))))
       (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 (1. d4 d5) e5 *\n"
         (search-forward "d5")
-        (pygn-mode-display-variation-board-at-pos (point))))
-    (should (string-match-p "d4 d5" (cdr shown)))
-    (should (= (car shown) (1+ (length (cdr shown)))))))
+        (pygn-mode-display-variation-board-at-pos (point))
+        (should (eq (current-buffer) (nth 1 shown)))
+        (should (= (point) (nth 2 shown)))))
+    (should (string-match-p "1\\. ?d4 d5" (car shown)))
+    (should-not (string-match-p "e5" (car shown)))))
+
+(ert-deftest pygn-mode-display-variation-board-at-pos-03 nil
+  "Outside any game, the variation board shows the stub game."
+  (let (shown)
+    (cl-letf (((symbol-function 'pygn-mode--display-board-pgn)
+               (lambda (pgn _source _pos) (setq shown pgn)))
+              ((symbol-function 'pygn-mode-pgn-at-pos-as-if-variation) (lambda (_pos) nil)))
+      (with-temp-buffer
+        (pygn-mode-display-variation-board-at-pos 1)))
+    (should (equal (pygn-mode--pgn-or-stub nil) shown))))
+
+(ert-deftest pygn-mode-mouse-display-variation-board-01 nil
+  "A mouse click displays the variation board at the clicked position of the clicked window's buffer."
+  (let (shown)
+    (cl-letf (((symbol-function 'pygn-mode-display-variation-board-at-pos)
+               (lambda (pos) (setq shown (cons (current-buffer) pos))))
+              ((symbol-function 'window-buffer) (lambda (_w) (get-buffer-create " *mouse-test*")))
+              ((symbol-function 'posn-window) (lambda (_p) 'win))
+              ((symbol-function 'posn-point) (lambda (_p) 3))
+              ((symbol-function 'event-start) (lambda (_e) 'posn)))
+      (with-current-buffer (get-buffer-create " *mouse-test*")
+        (insert "abcdef"))
+      (unwind-protect
+          (progn
+            (pygn-mode-mouse-display-variation-board 'event)
+            (should (eq (get-buffer " *mouse-test*") (car shown)))
+            (should (= 3 (cdr shown))))
+        (kill-buffer " *mouse-test*")))))
+
+(ert-deftest pygn-mode--display-board-pgn-01 nil
+  "`pygn-mode--display-board-pgn' picks the xwidget board when graphical, else text."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode--display-xwidget-board)
+               (lambda (pgn source pos) (setq called (list 'xwidget pgn source pos))))
+              ((symbol-function 'pygn-mode--display-text-board)
+               (lambda (pgn) (setq called (list 'text pgn)))))
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+        (pygn-mode--display-board-pgn "P" 'src 4)
+        (should (equal '(xwidget "P" src 4) called)))
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+        (pygn-mode--display-board-pgn "P" 'src 4)
+        (should (equal '(text "P") called))))))
+
+;;; games list
+
+(defconst pygn-mode-board-test-games
+  "[Event \"Open\"]\n[Date \"2020.01.01\"]\n[White \"Ann\"]\n[Black \"Bob\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n[Event \"Cup\"]\n[White \"C \\\"Q\\\" D\"]\n\n1. d4 *\n"
+  "Two games, the second missing tags and quoting a name.")
+
+(ert-deftest pygn-mode--board-header-tags-01 nil
+  "Header tags are read in order, unescaping quotes."
+  (should (equal '(("Event" . "A") ("White" . "C \"Q\" D"))
+                 (pygn-mode--board-header-tags "[Event \"A\"]\n[White \"C \\\"Q\\\" D\"]"))))
+
+(ert-deftest pygn-mode--board-games-01 nil
+  "Games are listed with their headers, \"?\" for missing tags."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (let ((games (pygn-mode--board-games (current-buffer))))
+      (should (= 2 (length games)))
+      (should (equal '(0 "Ann" "Bob" "1-0" "Open" "2020.01.01")
+                     (mapcar (lambda (k) (plist-get (nth 0 games) k))
+                             '(:index :white :black :result :event :date))))
+      (should (equal '(1 "C \"Q\" D" "?" "?")
+                     (mapcar (lambda (k) (plist-get (nth 1 games) k))
+                             '(:index :white :black :result))))
+      (should (< (plist-get (nth 0 games) :start) (plist-get (nth 1 games) :start))))))
+
+(ert-deftest pygn-mode--board-games-02 nil
+  "The games list is cached until the buffer changes."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (let ((walks 0) (real (symbol-function 'pygn-mode--map-games)))
+      (cl-letf (((symbol-function 'pygn-mode--map-games)
+                 (lambda (f) (cl-incf walks) (funcall real f))))
+        (pygn-mode--board-games (current-buffer))
+        (pygn-mode--board-games (current-buffer))
+        (should (= 1 walks))
+        (goto-char (point-max))
+        (insert "\n")
+        (pygn-mode--board-games (current-buffer))
+        (should (= 2 walks))))))
+
+(ert-deftest pygn-mode--board-games-json-01 nil
+  "The games JSON names the source, the current game and each game without positions."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (search-forward "d4")
+    (let ((json (json-parse-string (pygn-mode--board-games-json (current-buffer) (point))
+                                   :object-type 'alist)))
+      (should (equal (buffer-name) (alist-get 'source json)))
+      (should (= 1 (alist-get 'current json)))
+      (should (equal "Ann" (alist-get 'white (aref (alist-get 'games json) 0))))
+      (should-not (assq 'start (aref (alist-get 'games json) 0))))))
+
+(ert-deftest pygn-mode--board-games-json-02 nil
+  "Outside every game the current game is null."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (cl-letf (((symbol-function 'pygn-mode-game-start-position) (lambda (_pos) nil)))
+      (should (eq :null (alist-get 'current (json-parse-string
+                                             (pygn-mode--board-games-json (current-buffer) 1)
+                                             :object-type 'alist)))))))
+
+(ert-deftest pygn-mode--board-goto-game-01 nil
+  "Going to a game moves point in the source buffer and shows that position."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (let ((pygn-mode--board-source-buffer (current-buffer)) shown)
+      (cl-letf (((symbol-function 'pygn-mode-display-board-at-pos)
+                 (lambda (pos) (setq shown (cons (current-buffer) pos)))))
+        (goto-char (point-min))
+        (pygn-mode--board-goto-game 1))
+      (should (= (point) (plist-get (nth 1 (pygn-mode--board-games (current-buffer))) :start)))
+      (should (equal (cons (current-buffer) (point)) shown)))))
+
+(ert-deftest pygn-mode--board-goto-game-02 nil
+  "An unknown game index logs and signals without moving point."
+  (pygn-mode-test-with-string pygn-mode-board-test-games
+    (let ((pygn-mode--board-source-buffer (current-buffer)))
+      (pygn-mode-test-with-captured-log log
+        (should-error (pygn-mode--board-goto-game 7))
+        (should (pygn-mode-test-log-matches-p log "board: goto-game with unknown index=7")))
+      (should (= (point) (point-min))))))
+
+(ert-deftest pygn-mode--board-goto-game-03 nil
+  "A dead source buffer logs and signals."
+  (let ((pygn-mode--board-source-buffer (generate-new-buffer " *gone*")))
+    (kill-buffer pygn-mode--board-source-buffer)
+    (pygn-mode-test-with-captured-log log
+      (should-error (pygn-mode--board-goto-game 0))
+      (should (pygn-mode-test-log-matches-p log "board: goto-game with no live source buffer")))))
+
+(ert-deftest pygn-mode--board-on-page-message-06 nil
+  "A goto-game message goes to that game."
+  (let (went)
+    (cl-letf (((symbol-function 'pygn-mode--board-goto-game) (lambda (i) (setq went i))))
+      (pygn-mode--board-on-page-message "{\"kind\":\"goto-game\",\"index\":4}"))
+    (should (= 4 went))))
 
 (ert-deftest pygn-mode-display-variation-board-at-pos-02 nil
   "Follow-mode's hook displays the variation board at point."

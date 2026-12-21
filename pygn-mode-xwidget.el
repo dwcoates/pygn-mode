@@ -116,12 +116,23 @@ window.webkit.messageHandlers.agentRepl.postMessage."
   "Return the script calling the page's pygnBoard.FUNCTION with JSON."
   (format "pygnBoard.%s(%s);" function json))
 
-(defun pygn-mode-xwidget--run-script-or-hold (xwidget json)
-  "Push board state JSON into XWIDGET's page, or hold it until the page loads."
+(defun pygn-mode-xwidget--alist-set (alist key value)
+  "Return ALIST with KEY's entry set to VALUE, keeping an existing entry's place."
+  (if (assoc key alist)
+      (mapcar (lambda (cell) (if (equal (car cell) key) (cons key value) cell)) alist)
+    (append alist (list (cons key value)))))
+
+(defun pygn-mode-xwidget--run-script-or-hold (xwidget function json)
+  "Call the page's FUNCTION with JSON in XWIDGET, or hold it until the page loads.
+Only the latest JSON per FUNCTION is held, and held calls run in the order
+their functions were first held."
   (if (pygn-mode-xwidget--api-get xwidget 'pygn-loaded)
       (pygn-mode-xwidget--api-execute-script
-       xwidget (pygn-mode-xwidget--page-call-script "setState" json))
-    (pygn-mode-xwidget--api-put xwidget 'pygn-pending json)))
+       xwidget (pygn-mode-xwidget--page-call-script function json))
+    (pygn-mode-xwidget--api-put
+     xwidget 'pygn-pending
+     (pygn-mode-xwidget--alist-set (pygn-mode-xwidget--api-get xwidget 'pygn-pending)
+                                   function json))))
 
 (defun pygn-mode-xwidget--on-script-message (xwidget)
   "Hand the page message being handled to XWIDGET's message handler.
@@ -145,9 +156,9 @@ A `script-message' is the page speaking, and goes to its message handler."
     (pygn-mode--log-verbose "xwidget: board page loaded")
     (pygn-mode-xwidget--api-put xwidget 'pygn-loaded t)
     (let ((pending (pygn-mode-xwidget--api-get xwidget 'pygn-pending)))
-      (when pending
-        (pygn-mode-xwidget--api-put xwidget 'pygn-pending nil)
-        (pygn-mode-xwidget--run-script-or-hold xwidget pending))))))
+      (pygn-mode-xwidget--api-put xwidget 'pygn-pending nil)
+      (dolist (call pending)
+        (pygn-mode-xwidget--run-script-or-hold xwidget (car call) (cdr call)))))))
 
 (defun pygn-mode-xwidget-ensure-board (buffer message-handler)
   "Return the board xwidget in BUFFER, creating it if BUFFER has none.
@@ -185,11 +196,17 @@ the page is missing."
         (pygn-mode--log "xwidget: no board xwidget in buffer=%s" (buffer-name buffer))
         (error "Buffer %s holds no pygn-mode board" (buffer-name buffer)))))
 
-(defun pygn-mode-xwidget-push-state (buffer json)
-  "Show the board state JSON (a string) in the board xwidget in BUFFER.
-A state pushed before the page has loaded is delivered when it loads."
-  (pygn-mode-xwidget--run-script-or-hold
-   (pygn-mode-xwidget--require-board buffer) json))
+(defun pygn-mode-xwidget-push (buffer function json)
+  "Give the page in BUFFER's board the latest JSON for its FUNCTION.
+A push made before the page has loaded is delivered when it loads.  A push
+identical to the last one for FUNCTION is skipped, since the page already
+shows it; a new page (a new xwidget) has pushed nothing yet."
+  (let* ((xwidget (pygn-mode-xwidget--require-board buffer))
+         (pushed (pygn-mode-xwidget--api-get xwidget 'pygn-pushed)))
+    (unless (equal json (cdr (assoc function pushed)))
+      (pygn-mode-xwidget--api-put xwidget 'pygn-pushed
+                                  (pygn-mode-xwidget--alist-set pushed function json))
+      (pygn-mode-xwidget--run-script-or-hold xwidget function json))))
 
 (defun pygn-mode-xwidget-call (buffer function json)
   "Call the page's pygnBoard.FUNCTION with JSON in the board in BUFFER.

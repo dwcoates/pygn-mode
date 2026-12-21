@@ -1485,8 +1485,11 @@ subvariations that encompass POS."
 
 Identical to `pygn-mode-pgn-at-pos' except that a stub value is returned
 when POS is not inside a game."
-  (or (pygn-mode-pgn-at-pos pos)
-      "[Event \"?\"]\n\n*\n"))
+  (pygn-mode--pgn-or-stub (pygn-mode-pgn-at-pos pos)))
+
+(defun pygn-mode--pgn-or-stub (pgn)
+  "Return PGN, or a stub game when PGN is nil (a position outside any game)."
+  (or pgn "[Event \"?\"]\n\n*\n"))
 
 (defun pygn-mode-pgn-at-pos-as-if-variation (pos)
   "Return a single-game PGN string as if a variation had been played.
@@ -2228,6 +2231,11 @@ resized to BUF's contents."
       (when fit-to-content
         (resize-temp-buffer-window win)))))
 
+(defvar pygn-mode--board-source-buffer nil
+  "The PGN buffer whose position the graphical board shows last.
+The board's games list is this buffer's, and a game picked there is jumped
+to in this buffer.")
+
 (defun pygn-mode-display-xwidget-board-at-pos (pos)
   "Display the graphical board corresponding to POS in a separate buffer.
 
@@ -2235,14 +2243,94 @@ The board is a web page in an xwidget-webkit session.  Repeated calls update
 the same page in place.  Signal a `user-error' when this Emacs cannot host an
 xwidget."
   (interactive "d")
-  (pygn-mode--log-verbose "display-xwidget-board-at-pos: pos=%d buf=%s" pos (buffer-name))
+  (pygn-mode--display-xwidget-board (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+
+(defun pygn-mode--display-xwidget-board (pgn source pos)
+  "Show the position after PGN on the graphical board.
+SOURCE is the PGN buffer and POS the position in it the board stands for;
+the board lists SOURCE's games and marks the one containing POS."
+  (pygn-mode--log-verbose "display-xwidget-board: pos=%d source=%s" pos (buffer-name source))
   (pygn-mode-xwidget-require-support)
-  (let ((state (pygn-mode-pgn-to-board-state (pygn-mode--pgn-at-pos-or-stub pos)))
+  (let ((state (pygn-mode-pgn-to-board-state pgn))
+        (games (pygn-mode--board-games-json source pos))
         (buf (pygn-mode--get-or-create-board-buffer)))
+    (setq pygn-mode--board-source-buffer source)
     (pygn-mode-xwidget-ensure-board buf #'pygn-mode--board-on-page-message)
     (pygn-mode--display-board-buffer buf nil)
     (pygn-mode-xwidget-fit-to-window buf)
-    (pygn-mode-xwidget-push-state buf state)))
+    (pygn-mode-xwidget-push buf "setGames" games)
+    (pygn-mode-xwidget-push buf "setState" state)))
+
+;;; Board games list
+
+(defvar-local pygn-mode--board-games-cache nil
+  "Cons of (MODIFIED-TICK . GAMES) for this PGN buffer's games list.")
+
+(defun pygn-mode--board-header-tags (header-text)
+  "Return an alist of (TAG . VALUE) for the tag pairs in HEADER-TEXT."
+  (let ((tags nil) (start 0))
+    (while (string-match "\\[\\([A-Za-z0-9_]+\\)[ \t]+\"\\(\\(?:[^\"\\\\]\\|\\\\.\\)*\\)\"[ \t]*\\]"
+                         header-text start)
+      (push (cons (match-string 1 header-text)
+                  (replace-regexp-in-string "\\\\\\(.\\)" "\\1" (match-string 2 header-text)))
+            tags)
+      (setq start (match-end 0)))
+    (nreverse tags)))
+
+(defun pygn-mode--board-games (source)
+  "Return the games of the PGN buffer SOURCE as plists, in order.
+Each has :index, :start (the game's buffer position) and :white, :black,
+:result, :event and :date from its headers, \"?\" where a tag is absent.
+The list is cached until SOURCE changes."
+  (with-current-buffer source
+    (let ((tick (buffer-chars-modified-tick)))
+      (unless (eql tick (car pygn-mode--board-games-cache))
+        (let ((index -1))
+          (setq pygn-mode--board-games-cache
+                (cons tick
+                      (pygn-mode--map-games
+                       (lambda (game-node header-node)
+                         (let ((tags (and header-node
+                                          (pygn-mode--board-header-tags (tsc-node-text header-node)))))
+                           (cl-flet ((tag (name) (or (cdr (assoc name tags)) "?")))
+                             (list :index (cl-incf index)
+                                   :start (tsc-node-start-position game-node)
+                                   :white (tag "White") :black (tag "Black")
+                                   :result (tag "Result") :event (tag "Event")
+                                   :date (tag "Date"))))))))))
+      (cdr pygn-mode--board-games-cache))))
+
+(defun pygn-mode--board-games-json (source pos)
+  "Return the games list JSON for the board: SOURCE's games, current at POS."
+  (let* ((games (pygn-mode--board-games source))
+         (start (with-current-buffer source (pygn-mode-game-start-position pos)))
+         (current (and start (cl-find start games
+                                      :key (lambda (g) (plist-get g :start))))))
+    (json-serialize
+     (list :source (buffer-name source)
+           :current (if current (plist-get current :index) :null)
+           :games (vconcat
+                   (mapcar (lambda (g) (cl-loop for (k v) on g by #'cddr
+                                                unless (eq k :start) append (list k v)))
+                           games))))))
+
+(defun pygn-mode--board-goto-game (index)
+  "Move to game INDEX of the board's source buffer and show it on the board."
+  (let ((source pygn-mode--board-source-buffer))
+    (unless (buffer-live-p source)
+      (pygn-mode--log "board: goto-game with no live source buffer index=%s" index)
+      (error "The PGN buffer shown on the board is gone"))
+    (let ((game (cl-find index (pygn-mode--board-games source)
+                         :key (lambda (g) (plist-get g :index)))))
+      (unless game
+        (pygn-mode--log "board: goto-game with unknown index=%s source=%s" index (buffer-name source))
+        (error "The PGN buffer %s has no game %s" (buffer-name source) index))
+      (with-current-buffer source
+        (goto-char (plist-get game :start))
+        (let ((win (get-buffer-window source)))
+          (when win
+            (set-window-point win (point))))
+        (pygn-mode-display-board-at-pos (point))))))
 
 ;; The board page asks for engine analysis by posting JSON messages, which
 ;; arrive at `pygn-mode--board-on-page-message'; they are relayed to the
@@ -2278,6 +2366,8 @@ xwidget."
           :threats ,(eq t (plist-get message :threats))
           :engine  ,pygn-mode-engine-executable)
         :fen (plist-get message :fen)))
+      ("goto-game"
+       (pygn-mode--board-goto-game (plist-get message :index)))
       ("stop"
        (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
                                 :stop nil :none "-"))
@@ -2329,7 +2419,11 @@ Intended for the board buffer's `kill-buffer-hook'."
 
 When called non-interactively, display the board corresponding to POS."
   (interactive "d")
-  (let* ((text-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos)))
+  (pygn-mode--display-text-board (pygn-mode--pgn-at-pos-or-stub pos)))
+
+(defun pygn-mode--display-text-board (pgn)
+  "Show the position after PGN as a text board."
+  (let* ((text-data (pygn-mode-pgn-to-board pgn))
          (buf (pygn-mode--get-or-create-board-buffer)))
     (with-current-buffer buf
       (let ((buffer-read-only nil))
@@ -2350,9 +2444,14 @@ The board format is determined automatically based on
 text board.  To force a text board, call
 `pygn-mode-display-text-board-at-pos' directly."
   (interactive "d")
+  (pygn-mode--display-board-pgn (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+
+(defun pygn-mode--display-board-pgn (pgn source pos)
+  "Show the position after PGN, standing for POS in SOURCE, on the board.
+An xwidget board in a graphical Emacs, otherwise a text board."
   (if (display-graphic-p)
-      (pygn-mode-display-xwidget-board-at-pos pos)
-    (pygn-mode-display-text-board-at-pos pos)))
+      (pygn-mode--display-xwidget-board pgn source pos)
+    (pygn-mode--display-text-board pgn)))
 
 (defun pygn-mode-mouse-display-variation-board (event)
   "Display the board corresponding to a mouse click in a separate buffer.
@@ -2363,27 +2462,18 @@ The board display respects variations."
   (interactive "@e")
   (set-buffer (window-buffer (posn-window (event-start event))))
   (goto-char (posn-point (event-start event)))
-  (let ((pgn (pygn-mode-pgn-at-pos-as-if-variation (point))))
-    ;; todo it might be a better design if a temp buffer wasn't needed here
-    (with-temp-buffer
-      (when pgn (insert pgn))
-      ;; todo re-running the mode seems wasteful
-      (pygn-mode)
-      (pygn-mode-display-board-at-pos (point)))))
+  (pygn-mode-display-variation-board-at-pos (point)))
 
 (defun pygn-mode-display-variation-board-at-pos (pos)
   "Respecting variations, display the board corresponding to the point.
 
 When called non-interactively, display the board corresponding to POS."
   (interactive "d")
-  (let ((pgn (pygn-mode-pgn-at-pos-as-if-variation pos)))
-    ;; todo it might be a better design if a temp buffer wasn't needed here
-    (with-temp-buffer
-      (when pgn (insert pgn))
-      ;; todo invoking the mode seems like it would be slow, compared to using
-      ;; the parse we already have
-      (pygn-mode)
-      (pygn-mode-display-board-at-pos (point-max)))))
+  ;; The variation PGN is a single line ending at POS, so the server's
+  ;; mainline replay of it is the position at POS.
+  (pygn-mode--display-board-pgn
+   (pygn-mode--pgn-or-stub (pygn-mode-pgn-at-pos-as-if-variation pos))
+   (current-buffer) pos))
 
 (defun pygn-mode-display-line-at-pos (pos)
   "Display the SAN line corresponding to the point in a separate buffer.

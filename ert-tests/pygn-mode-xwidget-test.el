@@ -156,16 +156,16 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
   "A state pushed before the page loads is held, not sent."
   (pygn-mode-xwidget-test-with-api
     (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
-      (pygn-mode-xwidget-push-state nil "{\"a\":1}")
+      (pygn-mode-xwidget-push nil "setState" "{\"a\":1}")
       (should-not calls)
-      (should (equal "{\"a\":1}" (gethash (cons xw 'pygn-pending) props))))))
+      (should (equal '(("setState" . "{\"a\":1}")) (gethash (cons xw 'pygn-pending) props))))))
 
 (ert-deftest pygn-mode-xwidget-push-state-02 nil
   "A state pushed after the page loads runs `pygnBoard.setState' in the page."
   (pygn-mode-xwidget-test-with-api
     (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
       (puthash (cons xw 'pygn-loaded) t props)
-      (pygn-mode-xwidget-push-state nil "{\"a\":1}")
+      (pygn-mode-xwidget-push nil "setState" "{\"a\":1}")
       (should (equal `((script ,xw "pygnBoard.setState({\"a\":1});")) calls))
       (should-not (gethash (cons xw 'pygn-pending) props)))))
 
@@ -174,8 +174,8 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
   (pygn-mode-xwidget-test-with-api
     (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw))
               ((symbol-function 'pygn-mode-xwidget--api-load-finished-event-p) (lambda () t)))
-      (pygn-mode-xwidget-push-state nil "1")
-      (pygn-mode-xwidget-push-state nil "2")
+      (pygn-mode-xwidget-push nil "setState" "1")
+      (pygn-mode-xwidget-push nil "setState" "2")
       (pygn-mode-xwidget--callback xw 'load-changed)
       (should (equal `((script ,xw "pygnBoard.setState(2);")) calls)))))
 
@@ -183,11 +183,12 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
   "A finished load marks the page loaded and delivers the held state once."
   (pygn-mode-xwidget-test-with-api
     (cl-letf (((symbol-function 'pygn-mode-xwidget--api-load-finished-event-p) (lambda () t)))
-      (puthash (cons xw 'pygn-pending) "{}" props)
+      (puthash (cons xw 'pygn-pending) '(("setGames" . "[]") ("setState" . "{}")) props)
       (pygn-mode-xwidget--callback xw 'load-changed)
       (should (gethash (cons xw 'pygn-loaded) props))
       (should-not (gethash (cons xw 'pygn-pending) props))
-      (should (equal `((script ,xw "pygnBoard.setState({});")) calls)))))
+      (should (equal `((script ,xw "pygnBoard.setGames([]);") (script ,xw "pygnBoard.setState({});"))
+                     (reverse calls))))))
 
 (ert-deftest pygn-mode-xwidget--callback-02 nil
   "A finished load with nothing held marks the page loaded and runs no script."
@@ -201,7 +202,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
   "An unfinished load changes nothing."
   (pygn-mode-xwidget-test-with-api
     (cl-letf (((symbol-function 'pygn-mode-xwidget--api-load-finished-event-p) (lambda () nil)))
-      (puthash (cons xw 'pygn-pending) "{}" props)
+      (puthash (cons xw 'pygn-pending) '(("setState" . "{}")) props)
       (pygn-mode-xwidget--callback xw 'load-changed)
       (should-not (gethash (cons xw 'pygn-loaded) props))
       (should (gethash (cons xw 'pygn-pending) props))
@@ -221,6 +222,25 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
     (should (pygn-mode-xwidget--api-load-finished-event-p)))
   (let ((last-input-event '(xwidget-event 1 2 "load-started")))
     (should-not (pygn-mode-xwidget--api-load-finished-event-p))))
+
+(ert-deftest pygn-mode-xwidget-push-05 nil
+  "A push identical to the last one for the same page function is skipped."
+  (pygn-mode-xwidget-test-with-api
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
+      (puthash (cons xw 'pygn-loaded) t props)
+      (pygn-mode-xwidget-push nil "setGames" "[1]")
+      (pygn-mode-xwidget-push nil "setGames" "[1]")
+      (pygn-mode-xwidget-push nil "setState" "[1]")
+      (pygn-mode-xwidget-push nil "setGames" "[2]")
+      (should (equal (list (list 'script xw "pygnBoard.setGames([1]);")
+                           (list 'script xw "pygnBoard.setState([1]);")
+                           (list 'script xw "pygnBoard.setGames([2]);"))
+                     (reverse calls))))))
+
+(ert-deftest pygn-mode-xwidget--alist-set-01 nil
+  "`pygn-mode-xwidget--alist-set' replaces in place or appends."
+  (should (equal '(("a" . 9) ("b" . 2)) (pygn-mode-xwidget--alist-set '(("a" . 1) ("b" . 2)) "a" 9)))
+  (should (equal '(("a" . 1) ("c" . 3)) (pygn-mode-xwidget--alist-set '(("a" . 1)) "c" 3))))
 
 ;;; page messages and page calls
 
@@ -288,7 +308,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
     (let ((buf (generate-new-buffer " *xw-test*")))
       (unwind-protect
           (pygn-mode-test-with-captured-log _log
-            (should-error (pygn-mode-xwidget-push-state buf "{}"))
+            (should-error (pygn-mode-xwidget-push buf "setState" "{}"))
             (should-not calls))
         (kill-buffer buf)))))
 
