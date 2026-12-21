@@ -8,22 +8,41 @@ html, body {
 }
 
 #app {
-  /* The board is the largest square that fits the viewport, centered. */
-  --size: min(100vw, 100vh);
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: row;
+  font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: #e8e6e3;
+}
+
+/* A tall window stacks the panel under the board. */
+@media (max-aspect-ratio: 6/5) {
+  #app { flex-direction: column; }
+  .panel { width: auto !important; height: 38%; border-left: none !important; border-top: 1px solid #3c3a37; }
+}
+
+.board-wrap {
+  /* The board is the largest square that fits what the panel leaves. */
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
+  container-type: size;
 }
 
 .board {
+  --size: min(100cqw, 100cqh);
   position: relative;
   width: var(--size);
   height: var(--size);
   user-select: none;
   -webkit-user-select: none;
 }
+
+.popup .board { --size: 180px; }
 
 .layer { position: absolute; inset: 0; }
 
@@ -59,6 +78,125 @@ html, body {
   padding: 0 0.6% 0.5% 0;
 }
 /* Corner square a1 carries both labels; keep the rank label above the file one. */
+
+/* Engine arrows, chess.com-like: translucent, above the pieces. */
+.arrows { pointer-events: none; overflow: visible; }
+.arrow.best   { fill: rgba(21, 120, 189, 0.8); }
+.arrow.threat { fill: rgba(214, 56, 47, 0.8); }
+
+.preview-banner {
+  display: none;
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  padding: 4px 8px;
+  background: rgba(38, 36, 33, 0.85);
+  color: #fff;
+  font-size: calc(var(--size) * 0.025);
+  text-align: center;
+  cursor: pointer;
+}
+.board.previewing .preview-banner { display: block; }
+.board.previewing { cursor: pointer; }
+
+.panel {
+  flex: 0 0 auto;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  background: #262421;
+  border-left: 1px solid #3c3a37;
+  min-height: 0;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #21201d;
+}
+.engine-name { font-weight: 700; }
+.status { margin-left: auto; color: #a7a6a2; font-size: 12px; }
+
+.switch {
+  position: relative;
+  width: 34px; height: 18px;
+  border: none; border-radius: 9px;
+  background: #4b4847;
+  cursor: pointer;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: #e8e6e3;
+  transition: left 0.15s;
+}
+.switch.on { background: #81b64c; }
+.switch.on::after { left: 18px; }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #3c3a37;
+}
+.chip {
+  padding: 3px 9px;
+  border: 1px solid #4b4847; border-radius: 12px;
+  background: transparent; color: #c3c2c0;
+  font: inherit; font-size: 12px;
+  cursor: pointer;
+}
+.chip.on { background: #81b64c; border-color: #81b64c; color: #fff; }
+.field { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #a7a6a2; }
+.field select, .field input {
+  background: #3c3a37; color: #e8e6e3;
+  border: 1px solid #4b4847; border-radius: 4px;
+  font: inherit; padding: 2px 4px;
+}
+.field input { width: 44px; }
+button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default; }
+
+.panel-body { overflow-y: auto; padding: 6px 0; }
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 12px;
+  line-height: 1.5;
+}
+.line:hover { background: #2f2d2a; }
+.score {
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-weight: 700;
+  text-align: center;
+}
+.score.white { background: #e8e6e3; color: #262421; }
+.score.black { background: #403d39; color: #e8e6e3; }
+.moves { color: #c3c2c0; }
+.number { color: #8b8987; margin-right: 3px; }
+.san { margin-right: 5px; cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.san:hover { background: #4b4847; color: #fff; }
+.threat-title { padding: 8px 12px 0; color: #d6382f; font-weight: 700; font-size: 12px; }
+.notice { padding: 8px 12px; color: #a7a6a2; }
+.notice.error { color: #ff8f86; }
+
+.popup {
+  display: none;
+  position: fixed;
+  width: 180px; height: 180px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 10;
+}
+.popup.shown { display: block; }
 
 #error {
   position: absolute;
