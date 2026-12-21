@@ -127,7 +127,7 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
                  ((symbol-function 'pygn-mode-pgn-to-board-state)
                   (lambda (pgn) (push (list 'state pgn) steps) "{state}"))
                  ((symbol-function 'pygn-mode-xwidget-ensure-board)
-                  (lambda (b) (push (list 'ensure (buffer-name b)) steps)))
+                  (lambda (b handler) (push (list 'ensure (buffer-name b) handler) steps)))
                  ((symbol-function 'pygn-mode--display-board-buffer)
                   (lambda (_b fit) (push (list 'display fit) steps)))
                  ((symbol-function 'pygn-mode-xwidget-fit-to-window)
@@ -145,7 +145,7 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
     (let ((name pygn-mode-board-buffer-name))
       (should (equal `(require
                        (state "[Event \"?\"]\n\n1.e4 *\n")
-                       (ensure ,name) (display nil) (fit ,name) (push ,name "{state}"))
+                       (ensure ,name pygn-mode--board-on-page-message) (display nil) (fit ,name) (push ,name "{state}"))
                      (reverse steps))))))
 
 (ert-deftest pygn-mode-display-xwidget-board-at-pos-02 nil
@@ -264,4 +264,120 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
         (pygn-mode-follow-mode-post-command-hook)))
     (should (= 4 shown))))
 
+
+
+;;; page messages
+
+(defmacro pygn-mode-board-test-with-analysis-send (&rest body)
+  "Run BODY with `pygn-mode-analysis-send' recorded in `requests' (newest first)."
+  (declare (indent 0))
+  `(let ((requests nil))
+     (cl-letf (((symbol-function 'pygn-mode-analysis-send)
+                (lambda (handler command options payload-type payload)
+                  (push (list handler command options payload-type payload) requests))))
+       ,@body)))
+
+(ert-deftest pygn-mode--board-on-page-message-01 nil
+  "An analyze message becomes an :analyze request for the FEN."
+  (pygn-mode-board-test-with-analysis-send
+    (let ((pygn-mode-engine-executable "sf"))
+      (pygn-mode--board-on-page-message
+       "{\"kind\":\"analyze\",\"id\":3,\"fen\":\"8/8/8/8/8/8/8/8 w - - 0 1\",\"lines\":2,\"depth\":12,\"threats\":true}"))
+    (should (equal '((pygn-mode--board-on-analysis-output :analyze
+                      (:id 3 :lines 2 :depth 12 :threats t :engine "sf")
+                      :fen "8/8/8/8/8/8/8/8 w - - 0 1"))
+                   requests))))
+
+(ert-deftest pygn-mode--board-on-page-message-02 nil
+  "An analyze message with threats false sends no -threats flag."
+  (pygn-mode-board-test-with-analysis-send
+    (pygn-mode--board-on-page-message
+     "{\"kind\":\"analyze\",\"id\":1,\"fen\":\"x\",\"lines\":1,\"depth\":1,\"threats\":false}")
+    (should (eq nil (plist-get (nth 2 (car requests)) :threats)))))
+
+(ert-deftest pygn-mode--board-on-page-message-03 nil
+  "Stop and config messages become their server requests."
+  (pygn-mode-board-test-with-analysis-send
+    (pygn-mode--board-on-page-message "{\"kind\":\"stop\"}")
+    (pygn-mode--board-on-page-message "{\"kind\":\"config-get\"}")
+    (pygn-mode--board-on-page-message
+     "{\"kind\":\"config-set\",\"config\":{\"analysis\":false,\"lines\":2}}")
+    (should (equal '((:stop nil :none "-")
+                     (:config-get nil :none "-")
+                     (:config-set nil :json "{\"analysis\":false,\"lines\":2}"))
+                   (mapcar #'cdr (reverse requests))))))
+
+(ert-deftest pygn-mode--board-on-page-message-04 nil
+  "An unknown kind logs and signals without sending anything."
+  (pygn-mode-board-test-with-analysis-send
+    (pygn-mode-test-with-captured-log log
+      (should-error (pygn-mode--board-on-page-message "{\"kind\":\"dance\"}"))
+      (should (pygn-mode-test-log-matches-p log "board: unknown page message kind=dance")))
+    (should-not requests)))
+
+(ert-deftest pygn-mode--board-on-page-message-05 nil
+  "Unreadable messages log and signal without sending anything."
+  (pygn-mode-board-test-with-analysis-send
+    (dolist (raw '("not json" "[1,2]" "{\"kind\":3}"))
+      (pygn-mode-test-with-captured-log log
+        (should-error (pygn-mode--board-on-page-message raw))
+        (should (pygn-mode-test-log-matches-p log "board: unreadable page message"))))
+    (should-not requests)))
+
+;;; analysis output
+
+(defmacro pygn-mode-board-test-with-page-calls (has-board &rest body)
+  "Run BODY with page calls recorded in `page-calls' (newest first).
+The board buffer holds a board when HAS-BOARD is non-nil."
+  (declare (indent 1))
+  `(let ((page-calls nil) (killed nil))
+     (pygn-mode-board-test-with-board-buffer
+       (get-buffer-create pygn-mode-board-buffer-name)
+       (cl-letf (((symbol-function 'pygn-mode-xwidget-board-in-buffer) (lambda (_b) ,has-board))
+                 ((symbol-function 'pygn-mode-xwidget-call)
+                  (lambda (_b function json) (push (list function json) page-calls)))
+                 ((symbol-function 'pygn-mode-analysis-kill) (lambda () (setq killed t))))
+         ,@body))))
+
+(ert-deftest pygn-mode--board-on-analysis-output-01 nil
+  "Each analysis response type reaches its page function."
+  (pygn-mode-board-test-with-page-calls t
+    (pygn-mode--board-on-analysis-output :analysis "{\"id\":1}")
+    (pygn-mode--board-on-analysis-output :analysis-error "{\"id\":1}")
+    (pygn-mode--board-on-analysis-output :config "{}")
+    (should (equal '(("onAnalysis" "{\"id\":1}") ("onAnalysisError" "{\"id\":1}") ("setConfig" "{}"))
+                   (reverse page-calls)))))
+
+(ert-deftest pygn-mode--board-on-analysis-output-02 nil
+  "An unexpected server exit reaches the page as an analysis error."
+  (pygn-mode-board-test-with-page-calls t
+    (pygn-mode--board-on-analysis-output :analysis-exit "exited abnormally")
+    (should (equal "onAnalysisError" (car (car page-calls))))
+    (should (string-match-p "exited abnormally" (cadr (car page-calls))))))
+
+(ert-deftest pygn-mode--board-on-analysis-output-03 nil
+  "Output arriving with no board stops the analysis server and logs."
+  (pygn-mode-board-test-with-page-calls nil
+    (pygn-mode-test-with-captured-log log
+      (pygn-mode--board-on-analysis-output :analysis "{}")
+      (should (pygn-mode-test-log-matches-p log "board: analysis output with no board")))
+    (should killed)
+    (should-not page-calls)))
+
+(ert-deftest pygn-mode--board-on-analysis-output-04 nil
+  "An unknown response type logs and signals."
+  (pygn-mode-board-test-with-page-calls t
+    (pygn-mode-test-with-captured-log log
+      (should-error (pygn-mode--board-on-analysis-output :mystery "{}"))
+      (should (pygn-mode-test-log-matches-p log "board: unknown analysis response type=:mystery")))
+    (should-not page-calls)))
+
+(ert-deftest pygn-board-mode-kill-analysis-01 nil
+  "Killing the board buffer stops the analysis server."
+  (let (killed)
+    (cl-letf (((symbol-function 'pygn-mode-analysis-kill) (lambda () (setq killed t))))
+      (with-current-buffer (generate-new-buffer " *board-kill-test*")
+        (pygn-board-mode)
+        (kill-buffer)))
+    (should killed)))
 ;;; pygn-mode-board-test.el ends here

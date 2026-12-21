@@ -77,6 +77,13 @@ Return the xwidget."
   "Return non-nil when the xwidget event being handled is a finished page load."
   (equal "load-finished" (nth 3 last-input-event)))
 
+(defun pygn-mode-xwidget--api-script-message-body ()
+  "Return the string body of the `script-message' event being handled.
+Only an Emacs whose xwidgets deliver page messages (zettel-emacs, feature
+`xwidget-agent-repl-pages') sends such events: the page posts them with
+window.webkit.messageHandlers.agentRepl.postMessage."
+  (nth 3 last-input-event))
+
 ;;; Board semantics
 
 (defun pygn-mode-xwidget--board-html-file ()
@@ -105,29 +112,49 @@ Return the xwidget."
     (cons (- (nth 2 edges) (nth 0 edges))
           (- (nth 3 edges) (nth 1 edges)))))
 
+(defun pygn-mode-xwidget--page-call-script (function json)
+  "Return the script calling the page's pygnBoard.FUNCTION with JSON."
+  (format "pygnBoard.%s(%s);" function json))
+
 (defun pygn-mode-xwidget--run-script-or-hold (xwidget json)
   "Push board state JSON into XWIDGET's page, or hold it until the page loads."
   (if (pygn-mode-xwidget--api-get xwidget 'pygn-loaded)
       (pygn-mode-xwidget--api-execute-script
-       xwidget (format "pygnBoard.setState(%s);" json))
+       xwidget (pygn-mode-xwidget--page-call-script "setState" json))
     (pygn-mode-xwidget--api-put xwidget 'pygn-pending json)))
+
+(defun pygn-mode-xwidget--on-script-message (xwidget)
+  "Hand the page message being handled to XWIDGET's message handler.
+The handler is stored by name, so a reload of its definition reaches a
+page that is already open."
+  (let ((handler (pygn-mode-xwidget--api-get xwidget 'pygn-message-handler)))
+    (unless handler
+      (pygn-mode--log "xwidget: page message with no handler")
+      (error "The pygn-mode board xwidget has no page message handler"))
+    (funcall handler (pygn-mode-xwidget--api-script-message-body))))
 
 (defun pygn-mode-xwidget--callback (xwidget event-type)
   "Handle EVENT-TYPE for the board XWIDGET.
-On a finished page load, mark the page ready and deliver any held state."
-  (when (and (eq event-type 'load-changed)
-             (pygn-mode-xwidget--api-load-finished-event-p))
+On a finished page load, mark the page ready and deliver any held state.
+A `script-message' is the page speaking, and goes to its message handler."
+  (cond
+   ((eq event-type 'script-message)
+    (pygn-mode-xwidget--on-script-message xwidget))
+   ((and (eq event-type 'load-changed)
+         (pygn-mode-xwidget--api-load-finished-event-p))
     (pygn-mode--log-verbose "xwidget: board page loaded")
     (pygn-mode-xwidget--api-put xwidget 'pygn-loaded t)
     (let ((pending (pygn-mode-xwidget--api-get xwidget 'pygn-pending)))
       (when pending
         (pygn-mode-xwidget--api-put xwidget 'pygn-pending nil)
-        (pygn-mode-xwidget--run-script-or-hold xwidget pending)))))
+        (pygn-mode-xwidget--run-script-or-hold xwidget pending))))))
 
-(defun pygn-mode-xwidget-ensure-board (buffer)
+(defun pygn-mode-xwidget-ensure-board (buffer message-handler)
   "Return the board xwidget in BUFFER, creating it if BUFFER has none.
 Creation replaces BUFFER's contents and starts loading the board page.
-Signal a `user-error' when xwidgets are unavailable or the page is missing."
+MESSAGE-HANDLER, a function symbol, receives each message the page posts
+as its raw string.  Signal a `user-error' when xwidgets are unavailable or
+the page is missing."
   (pygn-mode-xwidget-require-support)
   (or (pygn-mode-xwidget-board-in-buffer buffer)
       (let ((html (pygn-mode-xwidget--board-html-file)))
@@ -144,16 +171,35 @@ Signal a `user-error' when xwidgets are unavailable or the page is missing."
             (setq xwidget (pygn-mode-xwidget--api-insert-webkit (car size) (cdr size)))
             (setq cursor-type nil)
             (pygn-mode-xwidget--api-put xwidget 'callback #'pygn-mode-xwidget--callback)
+            (pygn-mode-xwidget--api-put xwidget 'pygn-message-handler message-handler)
             (pygn-mode--log "xwidget: loading board page file=%s size=%dx%d"
                             html (car size) (cdr size))
             (pygn-mode-xwidget--api-goto-uri
              xwidget (url-encode-url (concat "file://" html)))
             xwidget)))))
 
+(defun pygn-mode-xwidget--require-board (buffer)
+  "Return the board xwidget in BUFFER; signal when BUFFER holds none."
+  (or (pygn-mode-xwidget-board-in-buffer buffer)
+      (progn
+        (pygn-mode--log "xwidget: no board xwidget in buffer=%s" (buffer-name buffer))
+        (error "Buffer %s holds no pygn-mode board" (buffer-name buffer)))))
+
 (defun pygn-mode-xwidget-push-state (buffer json)
-  "Show the board state JSON (a string) in the board xwidget in BUFFER."
+  "Show the board state JSON (a string) in the board xwidget in BUFFER.
+A state pushed before the page has loaded is delivered when it loads."
   (pygn-mode-xwidget--run-script-or-hold
-   (pygn-mode-xwidget-ensure-board buffer) json))
+   (pygn-mode-xwidget--require-board buffer) json))
+
+(defun pygn-mode-xwidget-call (buffer function json)
+  "Call the page's pygnBoard.FUNCTION with JSON in the board in BUFFER.
+Only the page's own messages lead here, so the page has always loaded."
+  (let ((xwidget (pygn-mode-xwidget--require-board buffer)))
+    (unless (pygn-mode-xwidget--api-get xwidget 'pygn-loaded)
+      (pygn-mode--log "xwidget: call before page load function=%s" function)
+      (error "The pygn-mode board page has not loaded; cannot call %s" function))
+    (pygn-mode-xwidget--api-execute-script
+     xwidget (pygn-mode-xwidget--page-call-script function json))))
 
 (defun pygn-mode-xwidget-fit-to-window (buffer)
   "Resize the board xwidget in BUFFER to the window showing BUFFER."

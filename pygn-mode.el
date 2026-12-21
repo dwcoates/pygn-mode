@@ -139,6 +139,7 @@
 (require 'tree-sitter-hl)
 (require 'tree-sitter-langs)
 (require 'pygn-mode-xwidget)
+(require 'pygn-mode-analysis)
 
 ;;; Declarations
 
@@ -1760,7 +1761,8 @@ For use in `pygn-mode-ivy-jump-to-game-by-fen'."
   "A major-mode for displaying chess boards."
   :group 'pygn
   :abbrev-table nil
-  :syntax-table nil)
+  :syntax-table nil
+  (add-hook 'kill-buffer-hook #'pygn-mode--board-kill-analysis nil t))
 
 ;;; Minor-mode definition
 
@@ -2230,10 +2232,90 @@ xwidget."
   (pygn-mode-xwidget-require-support)
   (let ((state (pygn-mode-pgn-to-board-state (pygn-mode--pgn-at-pos-or-stub pos)))
         (buf (pygn-mode--get-or-create-board-buffer)))
-    (pygn-mode-xwidget-ensure-board buf)
+    (pygn-mode-xwidget-ensure-board buf #'pygn-mode--board-on-page-message)
     (pygn-mode--display-board-buffer buf nil)
     (pygn-mode-xwidget-fit-to-window buf)
     (pygn-mode-xwidget-push-state buf state)))
+
+;; The board page asks for engine analysis by posting JSON messages, which
+;; arrive at `pygn-mode--board-on-page-message'; they are relayed to the
+;; analysis server (pygn-mode-analysis.el), whose streamed output comes back
+;; through `pygn-mode--board-on-analysis-output' into the page.  Each
+;; analysis carries the page's request id, so the page drops the updates of
+;; a superseded request itself.
+
+(defun pygn-mode--board-parse-page-message (raw)
+  "Return the page message RAW, a JSON object string, as a plist."
+  (condition-case err
+      (let ((message (json-parse-string raw :object-type 'plist)))
+        (unless (and (listp message) (stringp (plist-get message :kind)))
+          (error "Not an object with a string \"kind\""))
+        message)
+    (error
+     (pygn-mode--log "board: unreadable page message raw=%S error=%S" raw err)
+     (error "Unreadable message from the pygn-mode board page: %S" raw))))
+
+(defun pygn-mode--board-on-page-message (raw)
+  "Carry out the request RAW that the board page posted."
+  (let* ((message (pygn-mode--board-parse-page-message raw))
+         (kind (plist-get message :kind)))
+    (pygn-mode--log-verbose "board: page message kind=%s" kind)
+    (pcase kind
+      ("analyze"
+       (pygn-mode-analysis-send
+        #'pygn-mode--board-on-analysis-output
+        :analyze
+        `(:id      ,(plist-get message :id)
+          :lines   ,(plist-get message :lines)
+          :depth   ,(plist-get message :depth)
+          :threats ,(eq t (plist-get message :threats))
+          :engine  ,pygn-mode-engine-executable)
+        :fen (plist-get message :fen)))
+      ("stop"
+       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
+                                :stop nil :none "-"))
+      ("config-get"
+       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
+                                :config-get nil :none "-"))
+      ("config-set"
+       (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
+                                :config-set nil :json
+                                (json-serialize (plist-get message :config))))
+      (_
+       (pygn-mode--log "board: unknown page message kind=%s raw=%S" kind raw)
+       (error "Unknown message kind from the pygn-mode board page: %s" kind)))))
+
+(defconst pygn-mode--board-analysis-page-functions
+  '((:analysis       . "onAnalysis")
+    (:analysis-error . "onAnalysisError")
+    (:config         . "setConfig"))
+  "The page function each analysis server response type is delivered to.")
+
+(defun pygn-mode--board-on-analysis-output (type payload)
+  "Deliver the analysis server's response TYPE with JSON PAYLOAD to the board."
+  (let ((buf (get-buffer pygn-mode-board-buffer-name)))
+    (if (not (and buf (pygn-mode-xwidget-board-in-buffer buf)))
+        ;; The board was closed while the engine still searched for it.
+        (progn
+          (pygn-mode--log "board: analysis output with no board type=%s; stopping analysis" type)
+          (pygn-mode-analysis-kill))
+      (pcase type
+        (:analysis-exit
+         (pygn-mode-xwidget-call
+          buf "onAnalysisError"
+          (json-serialize (list :id :null
+                                :message (format "The analysis server exited: %s" payload)))))
+        (_
+         (let ((function (alist-get type pygn-mode--board-analysis-page-functions)))
+           (unless function
+             (pygn-mode--log "board: unknown analysis response type=%s" type)
+             (error "Unknown response type from the pygn-mode analysis server: %s" type))
+           (pygn-mode-xwidget-call buf function payload)))))))
+
+(defun pygn-mode--board-kill-analysis ()
+  "Stop the analysis server when the board buffer goes away.
+Intended for the board buffer's `kill-buffer-hook'."
+  (pygn-mode-analysis-kill))
 
 (defun pygn-mode-display-text-board-at-pos (pos)
   "Display a text board corresponding to the point in a separate buffer.

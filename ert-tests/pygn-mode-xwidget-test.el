@@ -102,9 +102,10 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
           (cl-letf (((symbol-function 'pygn-mode-xwidget--board-html-file)
                      (lambda () (expand-file-name "pygn_server.py" pygn-mode-script-directory))))
             (with-current-buffer buf (insert "stale text"))
-            (should (eq xw (pygn-mode-xwidget-ensure-board buf)))
+            (should (eq xw (pygn-mode-xwidget-ensure-board buf 'my-handler)))
             (should (equal '(insert 300 200) (nth 1 calls)))
             (should (eq #'pygn-mode-xwidget--callback (gethash (cons xw 'callback) props)))
+            (should (eq 'my-handler (gethash (cons xw 'pygn-message-handler) props)))
             (let ((goto (car calls)))
               (should (eq 'goto (car goto)))
               (should (string-prefix-p "file:///" (nth 2 goto))))
@@ -118,7 +119,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
     (cl-letf (((symbol-function 'pygn-mode-xwidget--api-at-point-min) (lambda () xw)))
       (let ((buf (generate-new-buffer " *xw-test*")))
         (unwind-protect
-            (should (eq xw (pygn-mode-xwidget-ensure-board buf)))
+            (should (eq xw (pygn-mode-xwidget-ensure-board buf 'my-handler)))
           (kill-buffer buf))
         (should-not calls)))))
 
@@ -129,7 +130,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
       (unwind-protect
           (pygn-mode-test-with-captured-log log
             (with-current-buffer buf (insert "keep me"))
-            (let ((err (should-error (pygn-mode-xwidget-ensure-board buf) :type 'user-error)))
+            (let ((err (should-error (pygn-mode-xwidget-ensure-board buf 'my-handler) :type 'user-error)))
               (should (string-match-p "make board" (cadr err))))
             (should (pygn-mode-test-log-matches-p log "xwidget: board page missing file=/tmp/pygn test/board.html"))
             (should-not calls)
@@ -144,7 +145,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
       (let ((buf (generate-new-buffer " *xw-test*")))
         (unwind-protect
             (pygn-mode-test-with-captured-log log
-              (should-error (pygn-mode-xwidget-ensure-board buf) :type 'user-error)
+              (should-error (pygn-mode-xwidget-ensure-board buf 'my-handler) :type 'user-error)
               (should (pygn-mode-test-log-matches-p log "xwidget: unsupported"))
               (should-not calls))
           (kill-buffer buf))))))
@@ -154,7 +155,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
 (ert-deftest pygn-mode-xwidget-push-state-01 nil
   "A state pushed before the page loads is held, not sent."
   (pygn-mode-xwidget-test-with-api
-    (cl-letf (((symbol-function 'pygn-mode-xwidget-ensure-board) (lambda (_b) xw)))
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
       (pygn-mode-xwidget-push-state nil "{\"a\":1}")
       (should-not calls)
       (should (equal "{\"a\":1}" (gethash (cons xw 'pygn-pending) props))))))
@@ -162,7 +163,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
 (ert-deftest pygn-mode-xwidget-push-state-02 nil
   "A state pushed after the page loads runs `pygnBoard.setState' in the page."
   (pygn-mode-xwidget-test-with-api
-    (cl-letf (((symbol-function 'pygn-mode-xwidget-ensure-board) (lambda (_b) xw)))
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
       (puthash (cons xw 'pygn-loaded) t props)
       (pygn-mode-xwidget-push-state nil "{\"a\":1}")
       (should (equal `((script ,xw "pygnBoard.setState({\"a\":1});")) calls))
@@ -171,7 +172,7 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
 (ert-deftest pygn-mode-xwidget-push-state-03 nil
   "A later held state replaces an earlier one, so only the latest is delivered."
   (pygn-mode-xwidget-test-with-api
-    (cl-letf (((symbol-function 'pygn-mode-xwidget-ensure-board) (lambda (_b) xw))
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw))
               ((symbol-function 'pygn-mode-xwidget--api-load-finished-event-p) (lambda () t)))
       (pygn-mode-xwidget-push-state nil "1")
       (pygn-mode-xwidget-push-state nil "2")
@@ -220,6 +221,76 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
     (should (pygn-mode-xwidget--api-load-finished-event-p)))
   (let ((last-input-event '(xwidget-event 1 2 "load-started")))
     (should-not (pygn-mode-xwidget--api-load-finished-event-p))))
+
+;;; page messages and page calls
+
+(ert-deftest pygn-mode-xwidget--callback-05 nil
+  "A `script-message' goes to the xwidget's message handler, by name."
+  (pygn-mode-xwidget-test-with-api
+    (let (got)
+      (cl-letf (((symbol-function 'pygn-mode-xwidget--api-script-message-body) (lambda () "{\"kind\":\"x\"}"))
+                ((symbol-function 'pygn-mode-xwidget-test-handler) (lambda (raw) (setq got raw))))
+        (puthash (cons xw 'pygn-message-handler) 'pygn-mode-xwidget-test-handler props)
+        (pygn-mode-xwidget--callback xw 'script-message))
+      (should (equal "{\"kind\":\"x\"}" got)))))
+
+(ert-deftest pygn-mode-xwidget--callback-06 nil
+  "A `script-message' for an xwidget with no handler logs and signals."
+  (pygn-mode-xwidget-test-with-api
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--api-script-message-body) (lambda () "{}")))
+      (pygn-mode-test-with-captured-log log
+        (should-error (pygn-mode-xwidget--callback xw 'script-message))
+        (should (pygn-mode-test-log-matches-p log "xwidget: page message with no handler"))))))
+
+(ert-deftest pygn-mode-xwidget--api-script-message-body-01 nil
+  "The page message body is the fourth element of `last-input-event'."
+  (let ((last-input-event '(xwidget-event 1 script-message "{\"a\":1}")))
+    (should (equal "{\"a\":1}" (pygn-mode-xwidget--api-script-message-body)))))
+
+(ert-deftest pygn-mode-xwidget--page-call-script-01 nil
+  "Page calls go through the page's pygnBoard object."
+  (should (equal "pygnBoard.onAnalysis({\"id\":1});"
+                 (pygn-mode-xwidget--page-call-script "onAnalysis" "{\"id\":1}"))))
+
+(ert-deftest pygn-mode-xwidget-call-01 nil
+  "`pygn-mode-xwidget-call' runs the page function on a loaded page."
+  (pygn-mode-xwidget-test-with-api
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
+      (puthash (cons xw 'pygn-loaded) t props)
+      (pygn-mode-xwidget-call nil "setConfig" "{}")
+      (should (equal `((script ,xw "pygnBoard.setConfig({});")) calls)))))
+
+(ert-deftest pygn-mode-xwidget-call-02 nil
+  "`pygn-mode-xwidget-call' signals and logs before the page has loaded."
+  (pygn-mode-xwidget-test-with-api
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--require-board) (lambda (_b) xw)))
+      (pygn-mode-test-with-captured-log log
+        (should-error (pygn-mode-xwidget-call nil "setConfig" "{}"))
+        (should (pygn-mode-test-log-matches-p log "xwidget: call before page load function=setConfig")))
+      (should-not calls))))
+
+(ert-deftest pygn-mode-xwidget--require-board-01 nil
+  "`pygn-mode-xwidget--require-board' returns the board or signals and logs."
+  (pygn-mode-xwidget-test-with-api
+    (let ((buf (generate-new-buffer " *xw-test*")))
+      (unwind-protect
+          (progn
+            (pygn-mode-test-with-captured-log log
+              (should-error (pygn-mode-xwidget--require-board buf))
+              (should (pygn-mode-test-log-matches-p log "xwidget: no board xwidget in buffer")))
+            (cl-letf (((symbol-function 'pygn-mode-xwidget--api-at-point-min) (lambda () xw)))
+              (should (eq xw (pygn-mode-xwidget--require-board buf)))))
+        (kill-buffer buf)))))
+
+(ert-deftest pygn-mode-xwidget-push-state-04 nil
+  "Pushing a state to a buffer with no board signals instead of creating one."
+  (pygn-mode-xwidget-test-with-api
+    (let ((buf (generate-new-buffer " *xw-test*")))
+      (unwind-protect
+          (pygn-mode-test-with-captured-log _log
+            (should-error (pygn-mode-xwidget-push-state buf "{}"))
+            (should-not calls))
+        (kill-buffer buf)))))
 
 ;;; fit-to-window
 
