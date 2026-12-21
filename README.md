@@ -151,6 +151,22 @@ of each game starting with an `[Event "?"]` tagpair.
 
  * `pygn-mode-display-score-at-pos` — display engine evaluation corresponding to the position of the point
 
+## Engine Analysis on the Board
+
+The graphical board has an analysis panel beside it:
+
+ * **Engine** switch: streams engine lines for the shown position, updating at each depth
+ * **Best move**: an arrow for the first move of the top line
+ * **Threats**: what the opponent would play if it were their move, as an arrow and a line
+ * **Lines** and **Depth**: how many lines (1–5) and how deep (1–60) to search
+ * click a move in a line to preview its position on the board (click the board or press Esc to return)
+ * hover a move to see its position in a small popup board
+
+The engine is `pygn-mode-engine-executable`.  The panel's settings are saved in
+`pygn-mode-board-config-file`.  Analysis needs an Emacs whose xwidgets deliver
+page messages to Emacs (zettel-emacs, feature `xwidget-agent-repl-pages`);
+elsewhere the panel says so and its controls stay disabled.
+
 ## Minor Mode
 
 Enabling `pygn-mode-follow-minor-mode` causes a board rendering to be displayed

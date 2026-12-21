@@ -134,3 +134,33 @@ begins with `:`.  Response payload types known at the time of writing are
  * Since each response is confined to a single line, it cannot contain newlines.
  * It should not contain the EOF character (control-D).
  * There are otherwise no restrictions.
+
+## Analysis Mode
+
+Started with `--analysis --config-file PATH`, the server serves the graphical
+board's engine analysis instead.  Requests use the same format, but responses
+are asynchronous: one request may produce many response lines, and a response
+may follow a later request.
+
+Commands:
+
+ * `:analyze -id=<int> -lines=<1..5> -depth=<1..60> -engine=<path> [-threats] -- :fen <FEN>`
+   -- stop any running search and search FEN.  Streams one `:analysis` line per
+   completed depth, and a last one with `"done": true`.  With `-threats`, a
+   second engine searches the null move and streams `"kind": "threat"` lines.
+ * `:stop -- :none -` -- stop any running search.
+ * `:config-get -- :none -` -- answer the saved board settings as `:config`.
+ * `:config-set -- :json <settings>` -- validate and save the settings; answer
+   them as `:config`.
+
+Response payload types, each one-line JSON:
+
+ * `:analysis` -- `{"id", "kind": "lines"|"threat", "depth", "targetDepth", "done", "lines", ["reason": "check"]}`,
+   each line `{"multipv", "depth", "score": {"text", "cp", "mate"}, "moves": [{"san", "from", "to", "fen"}]}`.
+   Scores are from White's point of view.  Every line carries the request's
+   `id`, so readers drop updates of a superseded request.
+ * `:config` -- `{"analysis", "lines", "depth", "bestMove", "threats"}`.  A
+   missing config file means settings were never saved, and the initial
+   settings are answered.
+ * `:analysis-error` -- `{"id", "message"}` for a bad request or a failed search.
+
