@@ -34,7 +34,7 @@ mandatory.
 Example:
 
 ```
-:version 0.5.0 :pgn-to-board -pixels=200 -- :pgn [Event "?"]\n[Site ...
+:version 0.7.0 :pgn-to-board-state -flipped -- :pgn [Event "?"]\n[Site ...
 ```
 
 ### `<version>`
@@ -48,7 +48,8 @@ The request `<command>` determines the action taken by the server.  Commands
 always begin with `:`.  Commands known at the time of writing are
 
  * `:pgn-to-fen` -- render a FEN from a PGN payload
- * `:pgn-to-board` -- render a board image from a PGN payload
+ * `:pgn-to-board` -- render a text board from a PGN payload
+ * `:pgn-to-board-state` -- report the FEN, last move and orientation for the xwidget board
  * `:pgn-to-score` -- render an engine score from a PGN payload
  * `:pgn-to-mainline` -- render the main line from a PGN payload
 
@@ -61,7 +62,9 @@ of writing are
  * `:pgn-to-fen`
    - _none_
  * `:pgn-to-board`
-   - `-pixels=<int>` -- the size of the board, corresponding to Elisp customizable variable `pygn-mode-board-size`
+   - `-board_format=text` -- the only supported format (the default)
+ * `:pgn-to-board-state`
+   - `-flipped` -- report the board as flipped (Black perspective), corresponding to Elisp customizable variable `pygn-mode-board-flipped`
  * `:pgn-to-score`
    - `-engine=<path>` -- path to a UCI engine executable
    - `-depth=<int>` -- depth to which to limit the evaluation
@@ -80,6 +83,7 @@ begins with `:`.  Request payload types known at the time of writing are
 
  * command `:pgn-to-fen` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-board` -- request `<payload-type>` `:pgn`
+ * command `:pgn-to-board-state` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-score` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-mainline` -- request `<payload-type>` `:pgn`
 
@@ -119,7 +123,8 @@ server.
 begins with `:`.  Response payload types known at the time of writing are
 
  * `:fen`
- * `:board-svg`
+ * `:board-text`
+ * `:board-state` -- one-line JSON, `{"fen": ..., "lastMove": ["e2", "e4"] or null, "flipped": false}`
  * `:score`
  * `:san`
 

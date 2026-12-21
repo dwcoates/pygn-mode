@@ -5,7 +5,7 @@
 ;; Author: Dodge Coates and Roland Walker
 ;; Homepage: https://github.com/dwcoates/pygn-mode
 ;; URL: https://raw.githubusercontent.com/dwcoates/pygn-mode/master/pygn-mode.el
-;; Version: 0.6.3
+;; Version: 0.7.0
 ;; Last-Updated: 16 Dec 2024
 ;; Package-Requires: ((emacs "27.1") (tree-sitter "0.18.0") (tree-sitter-langs "0.12.242") (uci-mode "0.5.4") (nav-flash "1.0.0") (ivy "0.10.0"))
 ;; Keywords: data, games, chess
@@ -111,16 +111,22 @@
 ;;     tree-sitter.el and tree-sitter-langs.el
 
 ;;     Python and the chess library are needed for numerous features such
-;;     as SVG board images:
+;;     as board display and FENs:
 
 ;;         https://pypi.org/project/chess/
 
 ;;     A version of the Python chess library is bundled with this package.
 ;;     Note that the chess library has its own license (GPL3+).
 
+;;     The graphical board is a web page shown in an xwidget-webkit buffer,
+;;     which requires a graphical Emacs built with xwidgets.  The page is
+;;     bundled as lib/pygn-board.html (built from board/ with `make board';
+;;     Node is only needed to rebuild it).  Non-graphical Emacs displays a
+;;     text board instead.
+
 ;;; Code:
 
-(defconst pygn-mode-version "0.6.3")
+(defconst pygn-mode-version "0.7.0")
 
 ;;; Imports
 
@@ -132,6 +138,7 @@
 (require 'tree-sitter)
 (require 'tree-sitter-hl)
 (require 'tree-sitter-langs)
+(require 'pygn-mode-xwidget)
 
 ;;; Declarations
 
@@ -176,11 +183,6 @@ The default points to the bundled Python `chess' library.  Set to nil to
 ignore the bundled library and use only the system `$PYTHONPATH'."
   :group 'pygn
   :type 'string)
-
-(defcustom pygn-mode-board-size 400
-  "Size for graphical board display, expressed as pixels-per-side."
-  :group 'pygn
-  :type 'int)
 
 (defcustom pygn-mode-board-flipped nil
   "If non-nil, display the board flipped."
@@ -994,7 +996,7 @@ The server request format is documented more completely at doc/server.md
 in the source distribution for `pygn-mode'.
 
 :COMMAND should be a symbol such as :pgn-to-fen, which is a command
-known by the server.  :OPTIONS should be a plist such as (:pixels 400)
+known by the server.  :OPTIONS should be a plist such as (:flipped t)
 in which the keys correspond to argparse arguments known by the server.
 :PAYLOAD-TYPE should be a symbol such as :pgn, identifying the type of the
 data payload, and :PAYLOAD may contain arbitrary data."
@@ -1487,21 +1489,36 @@ Inclusive of any move at POS."
       (error "Bad response from `pygn-mode' server"))
     (read (cadr response))))
 
-(defun pygn-mode-pgn-to-board (pgn format)
-  "Return a board representation for the position after PGN.
-
-FORMAT may be either `svg' or `text'."
-  (pygn-mode--log-verbose "pgn-to-board: format=%s pgn-len=%d" format (length pgn))
+(defun pygn-mode-pgn-to-board (pgn)
+  "Return a text board for the position after PGN."
+  (pygn-mode--log-verbose "pgn-to-board: pgn-len=%d" (length pgn))
   (let ((response (pygn-mode--server-query
                    :command      :pgn-to-board
-                   :options      `(:pixels       ,pygn-mode-board-size
-                                   :board_format ,format
-                                   :flipped      ,pygn-mode-board-flipped)
+                   :options      '(:board_format text)
                    :payload-type :pgn
                    :payload      pgn)))
     (cl-callf pygn-mode--parse-response response)
-    (unless (memq (car response) '(:board-svg :board-text))
+    (unless (eq :board-text (car response))
       (pygn-mode--log "pgn-to-board: unexpected response type=%s" (car response))
+      (error "Bad response from `pygn-mode' server"))
+    (cadr response)))
+
+(defun pygn-mode-pgn-to-board-state (pgn)
+  "Return the JSON board state string for the position after PGN.
+
+The JSON holds the FEN, the last move's squares and whether the board is
+flipped (`pygn-mode-board-flipped'), and is what the xwidget board page
+consumes."
+  (pygn-mode--log-verbose "pgn-to-board-state: pgn-len=%d flipped=%s"
+                          (length pgn) pygn-mode-board-flipped)
+  (let ((response (pygn-mode--server-query
+                   :command      :pgn-to-board-state
+                   :options      `(:flipped ,pygn-mode-board-flipped)
+                   :payload-type :pgn
+                   :payload      pgn)))
+    (cl-callf pygn-mode--parse-response response)
+    (unless (eq :board-state (car response))
+      (pygn-mode--log "pgn-to-board-state: unexpected response type=%s" (car response))
       (error "Bad response from `pygn-mode' server"))
     (cadr response)))
 
@@ -2094,7 +2111,7 @@ clipboard when running a GUI Emacs."
   "Flip the board display."
   (interactive)
   (setq pygn-mode-board-flipped (not pygn-mode-board-flipped))
-  (pygn-mode-display-gui-board-at-pos (point)))
+  (pygn-mode-display-board-at-pos (point)))
 
 (defun pygn-mode-display-fen-at-pos (pos)
   "Display the FEN corresponding to the point in a separate buffer.
@@ -2156,44 +2173,44 @@ default depth is defined by `pygn-mode-default-engine-depth'."
         (set-window-dedicated-p win t)
         (resize-temp-buffer-window win)))))
 
-;; interactive helper
-(defun pygn-mode--save-gui-board-at-pos (pos)
-  "Save the board image corresponding to POS to a file."
-  (let* ((pygn-mode-board-size (completing-read "Pixels per side: " nil nil nil nil nil pygn-mode-board-size))
-         (filename (read-file-name "SVG filename: "))
-         (svg-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'svg)))
-    (with-temp-buffer
-      (insert svg-data)
-      (write-file filename))))
-
-(defun pygn-mode-display-gui-board-at-pos (pos)
-  "Display a GUI board corresponding to the point in a separate buffer.
-
-When called non-interactively, display the board corresponding to POS."
-  (interactive "d")
-  (pygn-mode--log-verbose "display-gui-board-at-pos: pos=%d buf=%s" pos (buffer-name))
-  (let* ((svg-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'svg))
-         (buf (pygn-mode--get-or-create-board-buffer))
-         (win (get-buffer-window buf)))
-    (with-current-buffer buf
-      (let ((buffer-read-only nil))
-        (setq cursor-type nil)
-        (erase-buffer)
-        (insert-image (create-image svg-data 'svg t))))
+;; WHY: the window is only sized to its content for text boards.  An xwidget
+;; board has one placeholder character, so fitting would shrink its window to
+;; nothing; its page scales to whatever window it gets.
+(defun pygn-mode--display-board-buffer (buf fit-to-content)
+  "Display board buffer BUF, reusing its window if it has one.
+A newly created window is dedicated, and when FIT-TO-CONTENT is non-nil also
+resized to BUF's contents."
+  (let ((win (get-buffer-window buf)))
     (display-buffer buf '(display-buffer-reuse-window))
     (unless win
       (setq win (get-buffer-window buf))
       (set-window-dedicated-p win t)
-      (resize-temp-buffer-window win))))
+      (when fit-to-content
+        (resize-temp-buffer-window win)))))
+
+(defun pygn-mode-display-xwidget-board-at-pos (pos)
+  "Display the graphical board corresponding to POS in a separate buffer.
+
+The board is a web page in an xwidget-webkit session.  Repeated calls update
+the same page in place.  Signal a `user-error' when this Emacs cannot host an
+xwidget."
+  (interactive "d")
+  (pygn-mode--log-verbose "display-xwidget-board-at-pos: pos=%d buf=%s" pos (buffer-name))
+  (pygn-mode-xwidget-require-support)
+  (let ((state (pygn-mode-pgn-to-board-state (pygn-mode--pgn-at-pos-or-stub pos)))
+        (buf (pygn-mode--get-or-create-board-buffer)))
+    (pygn-mode-xwidget-ensure-board buf)
+    (pygn-mode--display-board-buffer buf nil)
+    (pygn-mode-xwidget-fit-to-window buf)
+    (pygn-mode-xwidget-push-state buf state)))
 
 (defun pygn-mode-display-text-board-at-pos (pos)
   "Display a text board corresponding to the point in a separate buffer.
 
 When called non-interactively, display the board corresponding to POS."
   (interactive "d")
-  (let* ((text-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'text))
-         (buf (pygn-mode--get-or-create-board-buffer))
-         (win (get-buffer-window buf)))
+  (let* ((text-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos)))
+         (buf (pygn-mode--get-or-create-board-buffer)))
     (with-current-buffer buf
       (let ((buffer-read-only nil))
         (erase-buffer)
@@ -2201,32 +2218,21 @@ When called non-interactively, display the board corresponding to POS."
                  "\\\\n" "\n"
                  text-data))
         (goto-char (point-min))))
-    (display-buffer buf '(display-buffer-reuse-window))
-    (unless win
-      (setq win (get-buffer-window buf))
-      (set-window-dedicated-p win t)
-      (resize-temp-buffer-window win))))
+    (pygn-mode--display-board-buffer buf t)))
 
-(defun pygn-mode-display-board-at-pos (pos &optional arg)
+(defun pygn-mode-display-board-at-pos (pos)
   "Display a board corresponding to the point in a separate buffer.
 
 When called non-interactively, display the board corresponding to POS.
 
-The board format will be determined automatically based on
-`display-graphic-p'.  To force a GUI or TUI board, call
-`pygn-mode-display-gui-board-at-pos' or
-`pygn-mode-display-text-board-at-pos' directly.
-
-With optional universal prefix ARG, write a board image to a file,
-prompting for image size."
-  (interactive "d\nP")
-  (cond
-   (arg
-    (pygn-mode--save-gui-board-at-pos pos))
-   ((display-graphic-p)
-    (pygn-mode-display-gui-board-at-pos pos))
-   (t
-    (pygn-mode-display-text-board-at-pos pos))))
+The board format is determined automatically based on
+`display-graphic-p': an xwidget board in a graphical Emacs, otherwise a
+text board.  To force a text board, call
+`pygn-mode-display-text-board-at-pos' directly."
+  (interactive "d")
+  (if (display-graphic-p)
+      (pygn-mode-display-xwidget-board-at-pos pos)
+    (pygn-mode-display-text-board-at-pos pos)))
 
 (defun pygn-mode-mouse-display-variation-board (event)
   "Display the board corresponding to a mouse click in a separate buffer.
@@ -2438,7 +2444,8 @@ Place the board and UCI windows below the PGN window."
   (switch-to-buffer
    (pygn-mode--get-or-create-board-buffer))
   (split-window-horizontally)
-  (when (> (point-max) (point-min))
+  (when (and (> (point-max) (point-min))
+             (not (pygn-mode-xwidget-board-in-buffer (current-buffer))))
     (let ((fit-window-to-buffer-horizontally t))
       (fit-window-to-buffer (get-buffer-window (current-buffer)))))
   (other-window 1)
@@ -2461,7 +2468,8 @@ Place the board and UCI windows to the right of the PGN window."
   (switch-to-buffer
    (pygn-mode--get-or-create-board-buffer))
   (split-window-vertically)
-  (when (> (point-max) (point-min))
+  (when (and (> (point-max) (point-min))
+             (not (pygn-mode-xwidget-board-in-buffer (current-buffer))))
     (let ((fit-window-to-buffer-horizontally t))
       (fit-window-to-buffer (get-buffer-window (current-buffer)))))
   (other-window 1)

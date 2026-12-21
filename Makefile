@@ -33,7 +33,7 @@ cask-install :
 	@$(CASK) update
 
 build :
-	$(EMACS) $(EMACS_BATCH) --eval             \
+	$(EMACS) $(EMACS_BATCH) -L . --eval        \
 	    "(progn                                \
 	      (setq byte-compile-error-on-warn t)  \
 	      (batch-byte-compile))" *.el

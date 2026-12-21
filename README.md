@@ -1,5 +1,5 @@
 <a href="/doc/images/gallery.md">
-    <img src="/doc/images/pygn-mode-board.png" width=300 align="right"/>
+    <img src="/doc/images/pygn-mode-xwidget-board.jpg" width=300 align="right"/>
 </a>
 
 [![Build Status](https://github.com/dwcoates/pygn-mode/workflows/CI/badge.svg)](https://github.com/dwcoates/pygn-mode/actions)
@@ -25,7 +25,7 @@ An Emacs major-mode for chess PGN files, powered by Python.
 ;;   (define-key pygn-mode-map (kbd "C-c C-p") 'pygn-mode-previous-game)
 ;;   (define-key pygn-mode-map (kbd "M-f")     'pygn-mode-next-move)
 ;;   (define-key pygn-mode-map (kbd "M-b")     'pygn-mode-previous-move)
-;;   (define-key pygn-mode-map (kbd "C-c SPC") 'pygn-mode-display-gui-board-at-pos)
+;;   (define-key pygn-mode-map (kbd "C-c SPC") 'pygn-mode-display-board-at-pos)
 ;;   (define-key pygn-mode-map (kbd "C-h $")   'pygn-mode-describe-annotation-at-pos))
 
 ;; or maybe
@@ -34,7 +34,7 @@ An Emacs major-mode for chess PGN files, powered by Python.
 ;;   (define-key pygn-mode-map (kbd "C-c C-p") 'pygn-mode-previous-game)
 ;;   (define-key pygn-mode-map (kbd "M-f")     'pygn-mode-next-move-follow-board)
 ;;   (define-key pygn-mode-map (kbd "M-b")     'pygn-mode-previous-move-follow-board)
-;;   (define-key pygn-mode-map (kbd "C-c SPC") 'pygn-mode-display-gui-board-at-pos)
+;;   (define-key pygn-mode-map (kbd "C-c SPC") 'pygn-mode-display-board-at-pos)
 ;;   (define-key pygn-mode-map (kbd "C-h $")   'pygn-mode-describe-annotation-at-pos))
 
 (require 'pygn-mode)
@@ -51,7 +51,7 @@ Provides
  * customizable faces
  * navigation and selection commands
  * computation of FEN at point (using the [chess](https://pypi.org/project/chess/) library)
- * computation and display of board at point (using [chess](https://pypi.org/project/chess/))
+ * computation and display of board at point: a graphical board in an xwidget-webkit buffer, or a text board in a non-graphical Emacs (using [chess](https://pypi.org/project/chess/))
  * evaluation of board at point (requires [uci-mode](https://github.com/dwcoates/uci-mode))
 
 ## Interactive Commands
@@ -64,7 +64,7 @@ Default mouse bindings are provided:
  * <kbd>mouse-2</kbd> — `pygn-mode-mouse-display-variation-board`
 
 In English, clicking the middle mouse button on a move in Emacs displays a
-board image computed after that move was made.
+board computed after that move was made.
 
 In addition, the mouse wheel (buttons 4/5) is bound to `pygn-mode-next-move`
 and `pygn-mode-previous-move` when hovering over the `PyGN` lighter in the
@@ -123,12 +123,13 @@ of each game starting with an `[Event "?"]` tagpair.
 
 ### Board Commands
 
- * `pygn-mode-display-board-at-pos` — display board image in another buffer (format automatic)
- * `pygn-mode-display-gui-board-at-pos` — display graphical board image in another buffer
- * `pygn-mode-display-text-board-at-pos` — display text board image in another buffer
- * `pygn-mode-display-variation-board-at-pos` — display board image, respecting variations
- * `pygn-mode-previous-move-follow-board` — advance to next move and display board image
- * `pygn-mode-next-move-follow-board` — move point to previous move and display board image
+ * `pygn-mode-display-board-at-pos` — display board in another buffer (xwidget board in a graphical Emacs, otherwise text)
+ * `pygn-mode-display-xwidget-board-at-pos` — display the graphical xwidget board in another buffer
+ * `pygn-mode-display-text-board-at-pos` — display text board in another buffer
+ * `pygn-mode-flip-board` — flip the board to the other player's perspective
+ * `pygn-mode-display-variation-board-at-pos` — display board, respecting variations
+ * `pygn-mode-previous-move-follow-board` — advance to next move and display board
+ * `pygn-mode-next-move-follow-board` — move point to previous move and display board
 
 ### Line Commands
 
@@ -155,6 +156,23 @@ of each game starting with an `[Event "?"]` tagpair.
 Enabling `pygn-mode-follow-minor-mode` causes a board rendering to be displayed
 and updated after any changes to the cursor position.
 
+## Board Development
+
+The graphical board is a TypeScript page in `board/`, bundled by
+[esbuild](https://esbuild.github.io/) into one self-contained file,
+`lib/pygn-board.html` (JavaScript, CSS and piece art inlined).  That file is
+committed, so package users need no Node.  After changing `board/src`, rebuild
+it:
+
+```
+make board
+```
+
+`make board-test` runs the TypeScript unit tests ([vitest](https://vitest.dev/)).
+The piece art is the cburnett set (see `board/pieces/LICENSE.md`).
+
+`make test-server` runs the unit tests of `pygn_server.py`.
+
 ## Prior Art
 
 emacs-chess  
@@ -174,7 +192,11 @@ GNU Emacs 26.1+, compiled with dynamic module support
 
 Python 3.8+
 
-Needed for board images and FENs: [chess](https://pypi.org/project/chess/) (bundled version 1.11.1)
+Needed for boards and FENs: [chess](https://pypi.org/project/chess/) (bundled version 1.11.1)
+
+Needed for the graphical board: a graphical Emacs built with xwidgets (`--with-xwidgets`).  Without xwidgets, `pygn-mode-display-board-at-pos` signals an error in a graphical Emacs and shows the text board in a terminal.
+
+Needed only to rebuild the board page: Node.js and npm (see [Board development](#board-development))
 
 Needed for engine evaluations: [uci-mode](https://github.com/dwcoates/uci-mode)
 
