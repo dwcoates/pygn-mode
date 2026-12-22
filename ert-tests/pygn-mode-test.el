@@ -2788,9 +2788,19 @@
                       (cons (tsc-node-type game) (string-trim (tsc-node-text header)))))))))
 
 (ert-deftest pygn-mode--map-games-02 nil
-  "`pygn-mode--map-games' skips top-level nodes that are not games (here a parse error)."
-  (pygn-mode-test-with-string "1. e4 *\n"
-    (should-not (pygn-mode--map-games (lambda (game _header) game)))))
+  "`pygn-mode--map-games' skips nodes that are not games, and passes a nil header for a game without one."
+  ;; The nodes are faked because which text parses as a game without headers,
+  ;; or as an error, differs between versions of the grammar.
+  (let ((children '((ERROR . 1) (game . 5) (game . 9))))
+    (cl-letf (((symbol-function 'tsc-root-node) (lambda (_tree) 'root))
+              ((symbol-function 'tsc-count-children) (lambda (_node) (length children)))
+              ((symbol-function 'tsc-get-nth-child) (lambda (_node n) (nth n children)))
+              ((symbol-function 'tsc-node-type) #'car)
+              ((symbol-function 'tsc-node-start-position) #'cdr)
+              ((symbol-function 'tree-sitter-node-at-pos)
+               (lambda (_type pos) (and (= pos 9) 'header))))
+      (should (equal '((5 nil) (9 header))
+                     (pygn-mode--map-games (lambda (game header) (list (cdr game) header))))))))
 
 (ert-deftest pygn-mode-all-header-coordinates-and-map-games-share-shape nil
   "`pygn-mode-all-header-coordinates' is built on `pygn-mode--map-games'."
