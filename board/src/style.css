@@ -129,7 +129,6 @@ html, body {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  background: #21201d;
 }
 .engine-name { font-weight: 700; }
 .status { margin-left: auto; color: #a7a6a2; font-size: 12px; }
@@ -189,7 +188,6 @@ button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: defaul
 }
 .games-title {
   padding: 10px 12px;
-  background: #21201d;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
