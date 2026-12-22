@@ -1,5 +1,5 @@
 <a href="/doc/images/gallery.md">
-    <img src="/doc/images/pygn-mode-xwidget-board.jpg" width=300 align="right"/>
+    <img src="/doc/images/pygn-mode-xwidget-board.png" width=450 align="right"/>
 </a>
 
 [![Build Status](https://github.com/dwcoates/pygn-mode/workflows/CI/badge.svg)](https://github.com/dwcoates/pygn-mode/actions)
