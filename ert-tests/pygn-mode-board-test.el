@@ -24,32 +24,27 @@ Binds `queries' to the list of keyword arguments each query received."
        (when (get-buffer pygn-mode-board-buffer-name)
          (kill-buffer pygn-mode-board-buffer-name)))))
 
-;;; removed SVG board
-
-(ert-deftest pygn-mode-board-svg-removed-01 nil
-  "The SVG board commands and helpers no longer exist."
-  (should-not (fboundp 'pygn-mode-display-gui-board-at-pos))
-  (should-not (fboundp 'pygn-mode--save-gui-board-at-pos))
-  (should-not (boundp 'pygn-mode-board-size)))
-
 ;;; pygn-mode-pgn-to-board
 
 (ert-deftest pygn-mode-pgn-to-board-01 nil
-  "`pygn-mode-pgn-to-board' requests the text format and returns the payload."
-  (pygn-mode-board-test-with-server
-      (format ":version %s :board-text a\\nb" pygn-mode-version)
-    (should (equal "a\\nb" (pygn-mode-pgn-to-board "*\n")))
-    (should (equal '(:board_format text) (plist-get (car queries) :options)))
-    (should (eq :pgn-to-board (plist-get (car queries) :command)))))
+  "`pygn-mode-pgn-to-board' requests FORMAT and returns the payload."
+  (dolist (format '(text svg))
+    (pygn-mode-board-test-with-server
+        (format ":version %s :board-%s a\\nb" pygn-mode-version format)
+      (let ((pygn-mode-board-size 250) (pygn-mode-board-flipped t))
+        (should (equal "a\\nb" (pygn-mode-pgn-to-board "*\n" format))))
+      (should (equal `(:pixels 250 :board_format ,format :flipped t)
+                     (plist-get (car queries) :options)))
+      (should (eq :pgn-to-board (plist-get (car queries) :command))))))
 
 (ert-deftest pygn-mode-pgn-to-board-02 nil
-  "`pygn-mode-pgn-to-board' errors and logs on an SVG (or any other) response."
+  "`pygn-mode-pgn-to-board' errors and logs on a response in another format."
   (pygn-mode-board-test-with-server
       (format ":version %s :board-svg <svg/>" pygn-mode-version)
     (pygn-mode-test-with-captured-log log
-      (should-error (pygn-mode-pgn-to-board "*\n"))
+      (should-error (pygn-mode-pgn-to-board "*\n" 'text))
       (should (pygn-mode-test-log-matches-p
-               log "pgn-to-board: unexpected response type=:board-svg")))))
+               log "pgn-to-board: unexpected response type=:board-svg format=text")))))
 
 ;;; pygn-mode-pgn-to-board-state
 
@@ -194,7 +189,7 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
   "The text board fills the board buffer with unescaped text and fits the window."
   (pygn-mode-board-test-with-board-buffer
     (let (fit)
-      (cl-letf (((symbol-function 'pygn-mode-pgn-to-board) (lambda (_pgn) "row1\\nrow2"))
+      (cl-letf (((symbol-function 'pygn-mode-pgn-to-board) (lambda (_pgn format) (should (eq 'text format)) "row1\\nrow2"))
                 ((symbol-function 'pygn-mode--display-board-buffer)
                  (lambda (_b f) (setq fit f))))
         (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
@@ -207,25 +202,25 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
 ;;; pygn-mode-display-board-at-pos
 
 (ert-deftest pygn-mode-display-board-at-pos-01 nil
-  "A graphical display gets the xwidget board for the PGN at POS of this buffer."
+  "A graphical display gets the GUI board for the PGN at POS of this buffer."
   (let (called)
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-              ((symbol-function 'pygn-mode--display-xwidget-board)
-               (lambda (pgn source pos) (setq called (list 'xwidget pgn source pos))))
+              ((symbol-function 'pygn-mode--display-gui-board)
+               (lambda (pgn source pos) (setq called (list 'gui pgn source pos))))
               ((symbol-function 'pygn-mode--display-text-board)
                (lambda (pgn) (setq called (list 'text pgn)))))
       (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
         (search-forward "e4")
         (pygn-mode-display-board-at-pos (point))
-        (should (equal (list 'xwidget (pygn-mode--pgn-at-pos-or-stub (point)) (current-buffer) (point))
+        (should (equal (list 'gui (pygn-mode--pgn-at-pos-or-stub (point)) (current-buffer) (point))
                        called))))))
 
 (ert-deftest pygn-mode-display-board-at-pos-02 nil
   "A non-graphical display gets the text board."
   (let (called)
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil))
-              ((symbol-function 'pygn-mode--display-xwidget-board)
-               (lambda (&rest _) (setq called 'xwidget)))
+              ((symbol-function 'pygn-mode--display-gui-board)
+               (lambda (&rest _) (setq called 'gui)))
               ((symbol-function 'pygn-mode--display-text-board)
                (lambda (_pgn) (setq called 'text))))
       (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
@@ -233,18 +228,92 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
       (should (eq 'text called)))))
 
 (ert-deftest pygn-mode-display-board-at-pos-03 nil
-  "A graphical display without xwidgets signals a `user-error' and shows no other board."
-  (let ((called nil))
-    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-              ((symbol-function 'pygn-mode-xwidget--api-available-p) (lambda () nil))
-              ((symbol-function 'pygn-mode-pgn-to-board-state) (lambda (_pgn) (setq called 'server)))
-              ((symbol-function 'pygn-mode--display-text-board)
-               (lambda (_pgn) (setq called 'text))))
-      (pygn-mode-test-with-captured-log log
+  "A prefix argument saves the board image instead of displaying a board."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode--save-gui-board-at-pos)
+               (lambda (pos) (push (list 'save pos) called)))
+              ((symbol-function 'pygn-mode--display-board-pgn)
+               (lambda (&rest _) (push 'display called))))
+      (pygn-mode-display-board-at-pos 5 '(4)))
+    (should (equal '((save 5)) called))))
+
+;;; choosing the GUI board
+
+(defun pygn-mode-board-test-gui-board (use-xwidget supported)
+  "Return which board is shown with the USE-XWIDGET option and SUPPORTED xwidgets."
+  (let ((pygn-mode-board-use-xwidget use-xwidget) (called nil))
+    (cl-letf (((symbol-function 'pygn-mode-xwidget--api-available-p) (lambda () supported))
+              ((symbol-function 'pygn-mode--display-xwidget-board)
+               (lambda (pgn source pos) (push (list 'xwidget pgn source pos) called)))
+              ((symbol-function 'pygn-mode--display-svg-board)
+               (lambda (pgn) (push (list 'svg pgn) called))))
+      (pygn-mode--display-gui-board "P" 'src 4))
+    called))
+
+(ert-deftest pygn-mode--display-gui-board-01 nil
+  "The xwidget board is shown only when wanted and supported, else the SVG board."
+  (should (equal '((xwidget "P" src 4)) (pygn-mode-board-test-gui-board t t)))
+  (should (equal '((svg "P")) (pygn-mode-board-test-gui-board t nil)))
+  (should (equal '((svg "P")) (pygn-mode-board-test-gui-board nil t)))
+  (should (equal '((svg "P")) (pygn-mode-board-test-gui-board nil nil))))
+
+(ert-deftest pygn-mode-board-use-xwidget-01 nil
+  "The xwidget board is wanted by default."
+  (should (eq t (default-value 'pygn-mode-board-use-xwidget))))
+
+(ert-deftest pygn-mode-display-gui-board-at-pos-01 nil
+  "`pygn-mode-display-gui-board-at-pos' shows the GUI board for POS of this buffer."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode--display-gui-board)
+               (lambda (&rest args) (setq called args))))
+      (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+        (pygn-mode-display-gui-board-at-pos (point-max))
+        (should (equal (list (pygn-mode--pgn-at-pos-or-stub (point-max)) (current-buffer) (point-max))
+                       called))))))
+
+;;; SVG board
+
+(ert-deftest pygn-mode-display-svg-board-at-pos-01 nil
+  "The SVG board replaces the board buffer's contents with the image and fits the window."
+  (pygn-mode-board-test-with-board-buffer
+    (let (fit)
+      (cl-letf (((symbol-function 'pygn-mode-pgn-to-board)
+                 (lambda (_pgn format) (should (eq 'svg format)) "<svg/>"))
+                ((symbol-function 'create-image) (lambda (&rest args) (cons 'image args)))
+                ((symbol-function 'insert-image) (lambda (image) (insert (format "%S" image))))
+                ((symbol-function 'pygn-mode--display-board-buffer)
+                 (lambda (_b f) (setq fit f))))
+        (with-current-buffer (pygn-mode--get-or-create-board-buffer)
+          (let ((inhibit-read-only t)) (insert "stale")))
         (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
-          (should-error (pygn-mode-display-board-at-pos 1) :type 'user-error))
-        (should (pygn-mode-test-log-matches-p log "xwidget: unsupported")))
-      (should-not called))))
+          (pygn-mode-display-svg-board-at-pos (point)))
+        (with-current-buffer pygn-mode-board-buffer-name
+          (should (equal "(image \"<svg/>\" svg t)" (buffer-string)))
+          (should-not cursor-type))
+        (should (eq t fit))))))
+
+(ert-deftest pygn-mode-display-svg-board-at-pos-02 nil
+  "A server failure leaves the board buffer untouched."
+  (pygn-mode-board-test-with-board-buffer
+    (cl-letf (((symbol-function 'pygn-mode-pgn-to-board) (lambda (&rest _) (error "Bad response"))))
+      (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+        (should-error (pygn-mode-display-svg-board-at-pos (point)))))
+    (should-not (get-buffer pygn-mode-board-buffer-name))))
+
+(ert-deftest pygn-mode--save-gui-board-at-pos-01 nil
+  "Saving writes the SVG at the chosen size to the chosen file."
+  (let (saved size)
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest args) (should (equal "400" (nth 6 args))) "250"))
+              ((symbol-function 'read-file-name) (lambda (&rest _) "board.svg"))
+              ((symbol-function 'pygn-mode-pgn-to-board)
+               (lambda (_pgn _format) (setq size pygn-mode-board-size) "<svg/>"))
+              ((symbol-function 'write-file)
+               (lambda (name &rest _) (setq saved (cons name (buffer-string))))))
+      (let ((pygn-mode-board-size 400))
+        (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 *\n"
+          (pygn-mode--save-gui-board-at-pos (point)))))
+    (should (equal "250" size))
+    (should (equal '("board.svg" . "<svg/>") saved))))
 
 ;;; pygn-mode-flip-board and variation boards
 
@@ -284,32 +353,31 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
 
 (ert-deftest pygn-mode-mouse-display-variation-board-01 nil
   "A mouse click displays the variation board at the clicked position of the clicked window's buffer."
-  (let (shown)
-    (cl-letf (((symbol-function 'pygn-mode-display-variation-board-at-pos)
-               (lambda (pos) (setq shown (cons (current-buffer) pos))))
-              ((symbol-function 'window-buffer) (lambda (_w) (get-buffer-create " *mouse-test*")))
-              ((symbol-function 'posn-window) (lambda (_p) 'win))
-              ((symbol-function 'posn-point) (lambda (_p) 3))
-              ((symbol-function 'event-start) (lambda (_e) 'posn)))
-      (with-current-buffer (get-buffer-create " *mouse-test*")
-        (insert "abcdef"))
-      (unwind-protect
-          (progn
-            (pygn-mode-mouse-display-variation-board 'event)
-            (should (eq (get-buffer " *mouse-test*") (car shown)))
-            (should (= 3 (cdr shown))))
-        (kill-buffer " *mouse-test*")))))
+  ;; WHY a real event: byte-compiled code inlines the `posn-*' and
+  ;; `event-start' accessors, so mocking those functions has no effect there.
+  (let ((buf (generate-new-buffer " *mouse-test*")) shown)
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer buf (insert "abcdef"))
+          (set-window-buffer (selected-window) buf)
+          (cl-letf (((symbol-function 'pygn-mode-display-variation-board-at-pos)
+                     (lambda (pos) (setq shown (cons (current-buffer) pos)))))
+            (with-temp-buffer
+              (pygn-mode-mouse-display-variation-board
+               `(mouse-2 (,(selected-window) 3 (0 . 0) 0)))))
+          (should (equal (cons buf 3) shown)))
+      (kill-buffer buf))))
 
 (ert-deftest pygn-mode--display-board-pgn-01 nil
-  "`pygn-mode--display-board-pgn' picks the xwidget board when graphical, else text."
+  "`pygn-mode--display-board-pgn' picks the GUI board when graphical, else text."
   (let (called)
-    (cl-letf (((symbol-function 'pygn-mode--display-xwidget-board)
-               (lambda (pgn source pos) (setq called (list 'xwidget pgn source pos))))
+    (cl-letf (((symbol-function 'pygn-mode--display-gui-board)
+               (lambda (pgn source pos) (setq called (list 'gui pgn source pos))))
               ((symbol-function 'pygn-mode--display-text-board)
                (lambda (pgn) (setq called (list 'text pgn)))))
       (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
         (pygn-mode--display-board-pgn "P" 'src 4)
-        (should (equal '(xwidget "P" src 4) called)))
+        (should (equal '(gui "P" src 4) called)))
       (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
         (pygn-mode--display-board-pgn "P" 'src 4)
         (should (equal '(text "P") called))))))

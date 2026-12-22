@@ -118,11 +118,11 @@
 ;;     A version of the Python chess library is bundled with this package.
 ;;     Note that the chess library has its own license (GPL3+).
 
-;;     The graphical board is a web page shown in an xwidget-webkit buffer,
-;;     which requires a graphical Emacs built with xwidgets.  The page is
-;;     bundled as lib/pygn-board.html (built from board/ with `make board';
-;;     Node is only needed to rebuild it).  Non-graphical Emacs displays a
-;;     text board instead.
+;;     In a graphical Emacs built with xwidgets, the board is a web page in
+;;     an xwidget-webkit buffer, bundled as lib/pygn-board.html (built from
+;;     board/ with `make board'; Node is only needed to rebuild it).  Without
+;;     xwidgets, or with `pygn-mode-board-use-xwidget' set to nil, it is an
+;;     SVG image.  Non-graphical Emacs displays a text board.
 
 ;;; Code:
 
@@ -184,6 +184,21 @@ The default points to the bundled Python `chess' library.  Set to nil to
 ignore the bundled library and use only the system `$PYTHONPATH'."
   :group 'pygn
   :type 'string)
+
+(defcustom pygn-mode-board-use-xwidget t
+  "Whether the graphical board is the interactive xwidget board.
+
+When non-nil, a graphical Emacs built with xwidgets shows the xwidget
+board, with its games list and engine analysis.  When nil, or when this
+Emacs has no xwidgets, the graphical board is a static SVG image."
+  :group 'pygn
+  :type 'boolean)
+
+(defcustom pygn-mode-board-size 400
+  "Size of the SVG board, expressed as pixels-per-side.
+The xwidget board scales to its window instead."
+  :group 'pygn
+  :type 'integer)
 
 (defcustom pygn-mode-board-flipped nil
   "If non-nil, display the board flipped."
@@ -1524,17 +1539,21 @@ Inclusive of any move at POS."
       (error "Bad response from `pygn-mode' server"))
     (read (cadr response))))
 
-(defun pygn-mode-pgn-to-board (pgn)
-  "Return a text board for the position after PGN."
-  (pygn-mode--log-verbose "pgn-to-board: pgn-len=%d" (length pgn))
+(defun pygn-mode-pgn-to-board (pgn format)
+  "Return a board representation for the position after PGN.
+
+FORMAT may be either `svg' or `text'."
+  (pygn-mode--log-verbose "pgn-to-board: format=%s pgn-len=%d" format (length pgn))
   (let ((response (pygn-mode--server-query
                    :command      :pgn-to-board
-                   :options      '(:board_format text)
+                   :options      `(:pixels       ,pygn-mode-board-size
+                                   :board_format ,format
+                                   :flipped      ,pygn-mode-board-flipped)
                    :payload-type :pgn
                    :payload      pgn)))
     (cl-callf pygn-mode--parse-response response)
-    (unless (eq :board-text (car response))
-      (pygn-mode--log "pgn-to-board: unexpected response type=%s" (car response))
+    (unless (eq (car response) (intern (format ":board-%s" format)))
+      (pygn-mode--log "pgn-to-board: unexpected response type=%s format=%s" (car response) format)
       (error "Bad response from `pygn-mode' server"))
     (cadr response)))
 
@@ -2216,7 +2235,7 @@ default depth is defined by `pygn-mode-default-engine-depth'."
         (set-window-dedicated-p win t)
         (resize-temp-buffer-window win)))))
 
-;; WHY: the window is only sized to its content for text boards.  An xwidget
+;; WHY: the window is only sized to its content for SVG and text boards.  An xwidget
 ;; board has one placeholder character, so fitting would shrink its window to
 ;; nothing; its page scales to whatever window it gets.
 (defun pygn-mode--display-board-buffer (buf fit-to-content)
@@ -2232,12 +2251,12 @@ resized to BUF's contents."
         (resize-temp-buffer-window win)))))
 
 (defvar pygn-mode--board-source-buffer nil
-  "The PGN buffer whose position the graphical board shows last.
+  "The PGN buffer whose position the xwidget board shows last.
 The board's games list is this buffer's, and a game picked there is jumped
 to in this buffer.")
 
 (defun pygn-mode-display-xwidget-board-at-pos (pos)
-  "Display the graphical board corresponding to POS in a separate buffer.
+  "Display the xwidget board corresponding to POS in a separate buffer.
 
 The board is a web page in an xwidget-webkit session.  Repeated calls update
 the same page in place.  Signal a `user-error' when this Emacs cannot host an
@@ -2246,7 +2265,7 @@ xwidget."
   (pygn-mode--display-xwidget-board (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
 
 (defun pygn-mode--display-xwidget-board (pgn source pos)
-  "Show the position after PGN on the graphical board.
+  "Show the position after PGN on the xwidget board.
 SOURCE is the PGN buffer and POS the position in it the board stands for;
 the board lists SOURCE's games and marks the one containing POS."
   (pygn-mode--log-verbose "display-xwidget-board: pos=%d source=%s" pos (buffer-name source))
@@ -2417,6 +2436,43 @@ PAYLOAD-TYPE and PAYLOAD are as for `pygn-mode-analysis-send'."
 Intended for the board buffer's `kill-buffer-hook'."
   (pygn-mode-analysis-kill))
 
+;;; SVG and text boards
+
+(defun pygn-mode--display-static-board (insert-function)
+  "Fill the board buffer by calling INSERT-FUNCTION, and display it.
+The window is fitted to the inserted board."
+  (let ((buf (pygn-mode--get-or-create-board-buffer)))
+    (with-current-buffer buf
+      (let ((buffer-read-only nil))
+        (erase-buffer)
+        (funcall insert-function)
+        (goto-char (point-min))))
+    (pygn-mode--display-board-buffer buf t)))
+
+;; interactive helper
+(defun pygn-mode--save-gui-board-at-pos (pos)
+  "Save the board image corresponding to POS to a file."
+  (let* ((pygn-mode-board-size (completing-read "Pixels per side: " nil nil nil nil nil
+                                                (number-to-string pygn-mode-board-size)))
+         (filename (read-file-name "SVG filename: "))
+         (svg-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'svg)))
+    (with-temp-buffer
+      (insert svg-data)
+      (write-file filename))))
+
+(defun pygn-mode-display-svg-board-at-pos (pos)
+  "Display the SVG board corresponding to POS in a separate buffer."
+  (interactive "d")
+  (pygn-mode--display-svg-board (pygn-mode--pgn-at-pos-or-stub pos)))
+
+(defun pygn-mode--display-svg-board (pgn)
+  "Show the position after PGN as an SVG image."
+  (let ((svg-data (pygn-mode-pgn-to-board pgn 'svg)))
+    (pygn-mode--display-static-board
+     (lambda ()
+       (setq cursor-type nil)
+       (insert-image (create-image svg-data 'svg t))))))
+
 (defun pygn-mode-display-text-board-at-pos (pos)
   "Display a text board corresponding to the point in a separate buffer.
 
@@ -2426,34 +2482,56 @@ When called non-interactively, display the board corresponding to POS."
 
 (defun pygn-mode--display-text-board (pgn)
   "Show the position after PGN as a text board."
-  (let* ((text-data (pygn-mode-pgn-to-board pgn))
-         (buf (pygn-mode--get-or-create-board-buffer)))
-    (with-current-buffer buf
-      (let ((buffer-read-only nil))
-        (erase-buffer)
-        (insert (replace-regexp-in-string
-                 "\\\\n" "\n"
-                 text-data))
-        (goto-char (point-min))))
-    (pygn-mode--display-board-buffer buf t)))
+  (let ((text-data (pygn-mode-pgn-to-board pgn 'text)))
+    (pygn-mode--display-static-board
+     (lambda ()
+       (insert (replace-regexp-in-string
+                "\\\\n" "\n"
+                text-data))))))
 
-(defun pygn-mode-display-board-at-pos (pos)
+;;; Choosing a board
+
+(defun pygn-mode-display-gui-board-at-pos (pos)
+  "Display a GUI board corresponding to the point in a separate buffer.
+
+When called non-interactively, display the board corresponding to POS.
+`pygn-mode-board-use-xwidget' determines which GUI board it is."
+  (interactive "d")
+  (pygn-mode--display-gui-board (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+
+(defun pygn-mode--display-gui-board (pgn source pos)
+  "Show the position after PGN, standing for POS in SOURCE, on a GUI board.
+The xwidget board when `pygn-mode-board-use-xwidget' is non-nil and this
+Emacs has xwidgets, otherwise the SVG board."
+  (let ((supported (pygn-mode-xwidget-supported-p)))
+    (pygn-mode--log-verbose "display-gui-board: use-xwidget=%s xwidget-supported=%s"
+                            pygn-mode-board-use-xwidget supported)
+    (if (and pygn-mode-board-use-xwidget supported)
+        (pygn-mode--display-xwidget-board pgn source pos)
+      (pygn-mode--display-svg-board pgn))))
+
+(defun pygn-mode-display-board-at-pos (pos &optional arg)
   "Display a board corresponding to the point in a separate buffer.
 
 When called non-interactively, display the board corresponding to POS.
 
-The board format is determined automatically based on
-`display-graphic-p': an xwidget board in a graphical Emacs, otherwise a
-text board.  To force a text board, call
-`pygn-mode-display-text-board-at-pos' directly."
-  (interactive "d")
-  (pygn-mode--display-board-pgn (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+The board format will be determined automatically based on
+`display-graphic-p'.  To force a GUI or TUI board, call
+`pygn-mode-display-gui-board-at-pos' or
+`pygn-mode-display-text-board-at-pos' directly.
+
+With optional universal prefix ARG, write a board image to a file,
+prompting for image size."
+  (interactive "d\nP")
+  (if arg
+      (pygn-mode--save-gui-board-at-pos pos)
+    (pygn-mode--display-board-pgn (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos)))
 
 (defun pygn-mode--display-board-pgn (pgn source pos)
   "Show the position after PGN, standing for POS in SOURCE, on the board.
-An xwidget board in a graphical Emacs, otherwise a text board."
+A GUI board in a graphical Emacs, otherwise a text board."
   (if (display-graphic-p)
-      (pygn-mode--display-xwidget-board pgn source pos)
+      (pygn-mode--display-gui-board pgn source pos)
     (pygn-mode--display-text-board pgn)))
 
 (defun pygn-mode-mouse-display-variation-board (event)

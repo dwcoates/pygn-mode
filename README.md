@@ -51,7 +51,7 @@ Provides
  * customizable faces
  * navigation and selection commands
  * computation of FEN at point (using the [chess](https://pypi.org/project/chess/) library)
- * computation and display of board at point: a graphical board in an xwidget-webkit buffer, or a text board in a non-graphical Emacs (using [chess](https://pypi.org/project/chess/))
+ * computation and display of board at point: an interactive board in an xwidget-webkit buffer, an SVG image where Emacs has no xwidgets, or a text board in a non-graphical Emacs (using [chess](https://pypi.org/project/chess/))
  * evaluation of board at point (requires [uci-mode](https://github.com/dwcoates/uci-mode))
 
 ## Interactive Commands
@@ -123,8 +123,10 @@ of each game starting with an `[Event "?"]` tagpair.
 
 ### Board Commands
 
- * `pygn-mode-display-board-at-pos` — display board in another buffer (xwidget board in a graphical Emacs, otherwise text)
- * `pygn-mode-display-xwidget-board-at-pos` — display the graphical xwidget board in another buffer
+ * `pygn-mode-display-board-at-pos` — display board in another buffer (format automatic); with a prefix argument, save an SVG image to a file
+ * `pygn-mode-display-gui-board-at-pos` — display the graphical board, xwidget or SVG per `pygn-mode-board-use-xwidget`
+ * `pygn-mode-display-xwidget-board-at-pos` — display the xwidget board, or signal an error without xwidgets
+ * `pygn-mode-display-svg-board-at-pos` — display the SVG board
  * `pygn-mode-display-text-board-at-pos` — display text board in another buffer
  * `pygn-mode-flip-board` — flip the board to the other player's perspective
  * `pygn-mode-display-variation-board-at-pos` — display board, respecting variations
@@ -153,7 +155,14 @@ of each game starting with an `[Event "?"]` tagpair.
 
 ## Engine Analysis on the Board
 
-Left of the graphical board is the list of games in the PGN file being
+The interactive board is used when Emacs is graphical and built with xwidgets.
+Elsewhere the graphical board is an SVG image.  To always use the SVG image:
+
+```elisp
+(setq pygn-mode-board-use-xwidget nil)
+```
+
+Left of the interactive board is the list of games in the PGN file being
 viewed; click one to jump to it.  Right of the board, the analysis panel takes
 the remaining width:
 
@@ -212,7 +221,7 @@ Python 3.8+
 
 Needed for boards and FENs: [chess](https://pypi.org/project/chess/) (bundled version 1.11.1)
 
-Needed for the graphical board: a graphical Emacs built with xwidgets (`--with-xwidgets`).  Without xwidgets, `pygn-mode-display-board-at-pos` signals an error in a graphical Emacs and shows the text board in a terminal.
+Needed for the interactive board: a graphical Emacs built with xwidgets (`--with-xwidgets`).  Without xwidgets, a graphical Emacs shows the SVG board.
 
 Needed only to rebuild the board page: Node.js and npm (see [Board development](#board-development))
 

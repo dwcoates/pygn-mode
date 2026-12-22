@@ -41,6 +41,7 @@ import threading
 import json
 
 import chess.pgn
+import chess.svg
 import chess.engine
 
 ###
@@ -126,8 +127,15 @@ def cleanup():
         except:
             pass
 
-def pgn_to_board_callback(_game,board,_last_move,_last_fen,args):
-    if args.board_format[0] == 'text':
+def pgn_to_board_callback(_game,board,last_move,_last_fen,args):
+    if args.board_format[0] == 'svg':
+        svg = chess.svg.board(board=board,
+                              lastmove=last_move,
+                              size=args.pixels[0],
+                              flipped=args.flipped)
+        svg = re.sub(r'\r?\n', r' ', svg)
+        return f':board-svg {svg}'
+    elif args.board_format[0] == 'text':
         text = board.unicode(borders=True)
         text = re.sub(r'·', ' ', text)
         text = re.sub(r'-----------------', '├───┼───┼───┼───┼───┼───┼───┼───┤', text)
@@ -598,11 +606,17 @@ def analysis_listen(config_path):
 
 def generate_argparser():
     argparser = argparse.ArgumentParser()
+    argparser.add_argument('-pixels', '--pixels',
+                           metavar='PIXELS',
+                           nargs=1,
+                           type=int,
+                           default=[400],
+                           help='set pixel-per-side for the SVG board output. Default is 400.')
     argparser.add_argument('-board_format', '--board_format',
                            nargs=1,
                            type=str,
-                           default=['text'],
-                           help='format for board output.  Default is "text".')
+                           default=['svg'],
+                           help='format for board output.  Default is "svg".')
     argparser.add_argument('-engine', '--engine',
                            nargs=1,
                            type=str,
@@ -614,7 +628,7 @@ def generate_argparser():
                            help='set depth for depth-limited to UCI evaluations. Default is 20.')
     argparser.add_argument('-flipped', '--flipped',
                            action='store_true',
-                           help='report the board as flipped (Black perspective).')
+                           help='display board flipped (Black perspective).')
     return argparser
 
 ###

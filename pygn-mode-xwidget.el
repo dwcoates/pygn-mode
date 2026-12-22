@@ -99,7 +99,7 @@ window.webkit.messageHandlers.agentRepl.postMessage."
   (unless (pygn-mode-xwidget-supported-p)
     (pygn-mode--log "xwidget: unsupported display-graphic=%s xwidget-internal=%s"
                     (display-graphic-p) (featurep 'xwidget-internal))
-    (user-error "The pygn-mode board needs a graphical Emacs built with xwidgets (use the text board otherwise)")))
+    (user-error "The pygn-mode xwidget board needs a graphical Emacs built with xwidgets")))
 
 (defun pygn-mode-xwidget-board-in-buffer (buffer)
   "Return the board xwidget shown in BUFFER, or nil."

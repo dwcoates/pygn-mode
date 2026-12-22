@@ -48,7 +48,7 @@ The request `<command>` determines the action taken by the server.  Commands
 always begin with `:`.  Commands known at the time of writing are
 
  * `:pgn-to-fen` -- render a FEN from a PGN payload
- * `:pgn-to-board` -- render a text board from a PGN payload
+ * `:pgn-to-board` -- render an SVG or text board from a PGN payload
  * `:pgn-to-board-state` -- report the FEN, last move and orientation for the xwidget board
  * `:pgn-to-score` -- render an engine score from a PGN payload
  * `:pgn-to-mainline` -- render the main line from a PGN payload
@@ -62,7 +62,9 @@ of writing are
  * `:pgn-to-fen`
    - _none_
  * `:pgn-to-board`
-   - `-board_format=text` -- the only supported format (the default)
+   - `-board_format=svg|text` -- the board format, `svg` by default
+   - `-pixels=<int>` -- the size of the SVG board, corresponding to Elisp customizable variable `pygn-mode-board-size`
+   - `-flipped` -- draw the SVG board from the Black perspective
  * `:pgn-to-board-state`
    - `-flipped` -- report the board as flipped (Black perspective), corresponding to Elisp customizable variable `pygn-mode-board-flipped`
  * `:pgn-to-score`
@@ -123,6 +125,7 @@ server.
 begins with `:`.  Response payload types known at the time of writing are
 
  * `:fen`
+ * `:board-svg`
  * `:board-text`
  * `:board-state` -- one-line JSON, `{"fen": ..., "lastMove": ["e2", "e4"] or null, "flipped": false}`
  * `:score`

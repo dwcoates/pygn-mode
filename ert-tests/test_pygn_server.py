@@ -99,16 +99,25 @@ class BoardStateTest(unittest.TestCase):
         self.assertEqual(state['lastMove'], ['e1', 'g1'])
 
 
-class BoardTextTest(unittest.TestCase):
-    def test_text_board_is_default(self):
-        self.assertTrue(run(pygn_server.pgn_to_board_callback, '*').startswith(':board-text '))
+class BoardImageTest(unittest.TestCase):
+    def test_text_board(self):
+        self.assertTrue(run(pygn_server.pgn_to_board_callback, '*', '-board_format', 'text')
+                        .startswith(':board-text '))
 
-    def test_svg_format_is_rejected(self):
-        self.assertIsNone(run(pygn_server.pgn_to_board_callback, '*', '-board_format', 'svg'))
+    def test_svg_board_is_default_and_one_line(self):
+        response = run(pygn_server.pgn_to_board_callback, '1. e4 *', '-pixels', '250')
+        self.assertTrue(response.startswith(':board-svg <svg'))
+        self.assertIn('width="250"', response)
+        self.assertNotIn('\n', response)
 
-    def test_pixels_option_is_gone(self):
-        with self.assertRaises(SystemExit), contextlib_stderr():
-            pygn_server.generate_argparser().parse_args(['-pixels', '400'])
+    def test_svg_board_honors_flipped(self):
+        self.assertNotEqual(run(pygn_server.pgn_to_board_callback, '1. e4 *'),
+                            run(pygn_server.pgn_to_board_callback, '1. e4 *', '-flipped'))
+
+    def test_unknown_format_is_rejected_and_logged(self):
+        with CapturedLog() as log:
+            self.assertIsNone(run(pygn_server.pgn_to_board_callback, '*', '-board_format', 'png'))
+        self.assertTrue(any('bad board_format value=png' in r for r in log))
 
     def test_state_command_registered(self):
         self.assertIs(pygn_server.CALLBACKS[':pgn-to-board-state'],
