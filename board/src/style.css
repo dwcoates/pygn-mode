@@ -218,7 +218,10 @@ button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: defaul
 }
 .score.white { background: #e8e6e3; color: #262421; }
 .score.black { background: #403d39; color: #e8e6e3; }
-.moves { color: #c3c2c0; }
+.moves { color: #c3c2c0; min-width: 0; }
+/* An inline block lets the line wrap between moves, which have no spaces
+   between them, but never inside one ("O-O") or after its number. */
+.move { display: inline-block; white-space: nowrap; }
 .number { color: #8b8987; margin-right: 3px; }
 .san { margin-right: 5px; cursor: pointer; border-radius: 3px; padding: 0 1px; }
 .san:hover { background: #4b4847; color: #fff; }

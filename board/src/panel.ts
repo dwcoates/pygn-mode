@@ -180,10 +180,11 @@ export class Panel {
     make('span', `score ${whiteAhead ? 'white' : 'black'}`, row, text);
     const list = make('span', 'moves', row);
     for (const { number, move } of labelLine(fen, moves)) {
+      const item = make('span', 'move', list);
       if (number) {
-        make('span', 'number', list, number);
+        make('span', 'number', item, number);
       }
-      const san = make('span', 'san', list, move.san);
+      const san = make('span', 'san', item, move.san);
       san.addEventListener('click', () => this.hooks.preview(move));
       san.addEventListener('mouseenter', (e) => this.showPopup(move, e));
       san.addEventListener('mousemove', (e) => this.placePopup(e));
