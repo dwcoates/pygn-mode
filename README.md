@@ -156,7 +156,9 @@ of each game starting with an `[Event "?"]` tagpair.
 ## Engine Analysis on the Board
 
 The interactive board is used when Emacs is graphical and built with xwidgets.
-Elsewhere the graphical board is an SVG image.  To always use the SVG image:
+The keys you bind in `pygn-mode-map` to the move, game and flip commands also
+work while the interactive board's own window is selected.  Elsewhere the
+graphical board is an SVG image.  To always use the SVG image:
 
 ```elisp
 (setq pygn-mode-board-use-xwidget nil)

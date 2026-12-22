@@ -150,6 +150,21 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
               (should-not calls))
           (kill-buffer buf))))))
 
+(ert-deftest pygn-mode-xwidget-ensure-board-05 nil
+  "A buffer holding a board is killed without a question; other buffers still ask."
+  (pygn-mode-xwidget-test-with-api
+    (let ((kill-buffer-query-functions '(xwidget-kill-buffer-query-function other))
+          (buf (generate-new-buffer " *xw-test*")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'pygn-mode-xwidget--board-html-file)
+                     (lambda () (expand-file-name "pygn_server.py" pygn-mode-script-directory))))
+            (pygn-mode-xwidget-ensure-board buf 'my-handler)
+            (should (equal '(other) (buffer-local-value 'kill-buffer-query-functions buf)))
+            (should (memq 'xwidget-kill-buffer-query-function
+                          (default-value 'kill-buffer-query-functions))))
+        (with-current-buffer buf (kill-local-variable 'kill-buffer-query-functions))
+        (let ((kill-buffer-query-functions nil)) (kill-buffer buf))))))
+
 ;;; push-state and callback
 
 (ert-deftest pygn-mode-xwidget-push-state-01 nil

@@ -1,6 +1,7 @@
 // Entry point.  pygn-mode calls, via xwidget-webkit-execute-script:
 //   pygnBoard.setState(<BoardState>)       a new position to show
 //   pygnBoard.setGames(<GamesList>)        the PGN buffer's games
+//   pygnBoard.endPreview()                 leave an engine line's preview
 //   pygnBoard.setConfig(<BoardConfig>)     the saved settings (and echoes)
 //   pygnBoard.onAnalysis(<AnalysisUpdate>) streamed engine output
 //   pygnBoard.onAnalysisError(<error>)
@@ -134,6 +135,8 @@ document.addEventListener('keydown', (e) => {
   setGames(value: unknown): void {
     loudly(() => gamesPanel.render(validateGames(value)));
   },
+  // pygn-mode calls this for Escape: Emacs, not the page, receives keys.
+  endPreview,
   setConfig(value: unknown): void {
     loudly(() => controller.setConfig(value));
   },

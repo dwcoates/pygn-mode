@@ -78,6 +78,16 @@ export class Panel {
     this.engineToggle.addEventListener('click', toggle('analysis'));
     this.bestToggle.addEventListener('click', toggle('bestMove'));
     this.threatToggle.addEventListener('click', toggle('threats'));
+    // WHY: while a page input holds the focus, Emacs gets no keys, and the
+    // move keys would stop working.  Give the keyboard back once it is used.
+    for (const input of [this.linesSelect, this.depthInput]) {
+      input.addEventListener('change', () => input.blur());
+      input.addEventListener('keydown', (e) => {
+        if ((e as KeyboardEvent).key === 'Enter' || (e as KeyboardEvent).key === 'Escape') {
+          input.blur();
+        }
+      });
+    }
     this.linesSelect.addEventListener('change', () => {
       this.controller.update({ lines: Number(this.linesSelect.value) });
     });

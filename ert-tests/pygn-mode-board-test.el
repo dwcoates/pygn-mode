@@ -127,6 +127,8 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
                   (lambda (_b fit) (push (list 'display fit) steps)))
                  ((symbol-function 'pygn-mode-xwidget-fit-to-window)
                   (lambda (b) (push (list 'fit (buffer-name b)) steps)))
+                 ((symbol-function 'pygn-mode--board-install-keys)
+                  (lambda (b source) (push (list 'keys (buffer-name b) (eq source (current-buffer))) steps)))
                  ((symbol-function 'pygn-mode--board-games-json)
                   (lambda (_source _pos) "{games}"))
                  ((symbol-function 'pygn-mode-xwidget-push)
@@ -143,7 +145,8 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
       (should (equal `(require
                        (state "[Event \"?\"]\n\n1.e4 *\n")
                        (ensure ,name pygn-mode--board-on-page-message) (display nil) (fit ,name)
-                       (push ,name "setGames" "{games}") (push ,name "setState" "{state}"))
+                       (push ,name "setGames" "{games}") (push ,name "setState" "{state}")
+                       (keys ,name t))
                      (reverse steps))))))
 
 (ert-deftest pygn-mode-display-xwidget-board-at-pos-05 nil
@@ -382,6 +385,105 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
         (pygn-mode--display-board-pgn "P" 'src 4)
         (should (equal '(text "P") called))))))
 
+;;; board keys
+
+(defmacro pygn-mode-board-test-with-source (&rest body)
+  "Run BODY in a two-move PGN buffer that is the board's source, point at its start.
+Binds `shown' to the positions displayed, newest first."
+  (declare (indent 0))
+  `(let ((shown nil))
+     (pygn-mode-test-with-string "[Event \"?\"]\n\n1. e4 e5 *\n"
+       (let ((pygn-mode--board-source-buffer (current-buffer)))
+         (cl-letf (((symbol-function 'pygn-mode-display-variation-board-at-pos)
+                    (lambda (pos) (push (list 'variation (current-buffer) pos) shown)))
+                   ((symbol-function 'pygn-mode-display-board-at-pos)
+                    (lambda (pos &rest _) (push (list 'mainline (current-buffer) pos) shown))))
+           ,@body)))))
+
+(ert-deftest pygn-mode--board-relay-01 nil
+  "A relayed move steps the PGN buffer and shows the new position."
+  (pygn-mode-board-test-with-source
+    (let ((source (current-buffer)))
+      (with-temp-buffer (pygn-mode--board-relay 'pygn-mode-next-move))
+      (should (looking-at-p "e4"))
+      (should (equal (list (list 'variation source (point))) shown)))))
+
+(ert-deftest pygn-mode--board-relay-02 nil
+  "A relayed command that displays the board itself is displayed once."
+  (pygn-mode-board-test-with-source
+    (with-temp-buffer (pygn-mode--board-relay 'pygn-mode-next-move-follow-board))
+    (should (equal (list (list 'mainline (current-buffer) (point))) shown))))
+
+(ert-deftest pygn-mode--board-relay-03 nil
+  "With the PGN buffer displayed, its window's point moves and the selection is kept."
+  (pygn-mode-board-test-with-source
+    (let ((source (current-buffer)))
+      (save-window-excursion
+        (delete-other-windows)
+        (let ((board-win (selected-window)) (win (split-window)))
+          (set-window-buffer win source)
+          (set-window-point win (point-min))
+          (pygn-mode--board-relay 'pygn-mode-next-move)
+          (should (eq board-win (selected-window)))
+          (should (= (window-point win) (nth 2 (car shown))))
+          (should (> (window-point win) 1)))))))
+
+(ert-deftest pygn-mode--board-relay-04 nil
+  "Relaying with no live PGN buffer logs and signals."
+  (let ((pygn-mode--board-source-buffer nil))
+    (pygn-mode-test-with-captured-log log
+      (should-error (pygn-mode--board-relay 'pygn-mode-next-move))
+      (should (pygn-mode-test-log-matches-p log "board: no live source buffer")))))
+
+(ert-deftest pygn-mode--board-relayed-commands-01 nil
+  "Every relayed command exists."
+  (dolist (cell pygn-mode--board-relayed-commands)
+    (should (commandp (car cell)))))
+
+(ert-deftest pygn-mode--board-keymap-01 nil
+  "The board map relays exactly the keys the PGN buffer uses, and ends previews."
+  (let (relayed)
+    (cl-letf (((symbol-function 'pygn-mode--board-relay) (lambda (c) (push c relayed))))
+      (with-temp-buffer
+        (let ((local (make-sparse-keymap)))
+          (define-key local "l" #'pygn-mode-next-move)
+          (define-key local "h" #'pygn-mode-previous-move)
+          (define-key local "x" #'pygn-mode-echo-fen-at-pos)
+          (use-local-map local))
+        (let ((map (pygn-mode--board-keymap (current-buffer))))
+          (call-interactively (lookup-key map "l"))
+          (call-interactively (lookup-key map "h"))
+          (should (equal '(pygn-mode-previous-move pygn-mode-next-move) relayed))
+          (should-not (lookup-key map "x"))
+          (should-not (lookup-key map [menu-bar]))
+          (should (eq 'pygn-mode-board-end-preview (lookup-key map [escape]))))))))
+
+(ert-deftest pygn-mode--board-install-keys-01 nil
+  "Keys outrank emulation maps, and are read again only for another PGN buffer."
+  (let ((reads 0) (map (make-sparse-keymap)) (emulation (make-sparse-keymap)))
+    (define-key map "l" 'from-board)
+    (define-key emulation "l" 'from-emulation)
+    (cl-letf (((symbol-function 'pygn-mode--board-keymap) (lambda (_s) (cl-incf reads) map)))
+      (with-temp-buffer
+        (insert " ")
+        (goto-char (point-min))
+        (pygn-mode--board-install-keys (current-buffer) 'a)
+        (pygn-mode--board-install-keys (current-buffer) 'a)
+        (should (= 1 reads))
+        (let ((emulation-mode-map-alists (list (list (cons t emulation)))))
+          (should (eq 'from-board (key-binding "l")))
+          (goto-char (point-max))
+          (should (eq 'from-board (key-binding "l"))))
+        (pygn-mode--board-install-keys (current-buffer) 'b)
+        (should (= 2 reads))))))
+
+(ert-deftest pygn-mode-board-end-preview-01 nil
+  "Ending a preview calls the page."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode-xwidget-call) (lambda (_b f json) (setq called (list f json)))))
+      (pygn-mode-board-end-preview))
+    (should (equal '("endPreview" "null") called))))
+
 ;;; games list
 
 (defconst pygn-mode-board-test-games
@@ -465,7 +567,7 @@ Binds `steps', the ordered list of recorded step descriptions (newest first)."
     (kill-buffer pygn-mode--board-source-buffer)
     (pygn-mode-test-with-captured-log log
       (should-error (pygn-mode--board-goto-game 0))
-      (should (pygn-mode-test-log-matches-p log "board: goto-game with no live source buffer")))))
+      (should (pygn-mode-test-log-matches-p log "board: no live source buffer")))))
 
 (ert-deftest pygn-mode--board-on-page-message-06 nil
   "A goto-game message goes to that game."

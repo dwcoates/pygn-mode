@@ -181,6 +181,12 @@ the page is missing."
             (insert " ")
             (setq xwidget (pygn-mode-xwidget--api-insert-webkit (car size) (cdr size)))
             (setq cursor-type nil)
+            ;; WHY: xwidget.el asks before killing any buffer holding an
+            ;; xwidget.  The board holds nothing to lose, and the other
+            ;; boards close without a question.
+            (setq-local kill-buffer-query-functions
+                        (remq 'xwidget-kill-buffer-query-function
+                              kill-buffer-query-functions))
             (pygn-mode-xwidget--api-put xwidget 'callback #'pygn-mode-xwidget--callback)
             (pygn-mode-xwidget--api-put xwidget 'pygn-message-handler message-handler)
             (pygn-mode--log "xwidget: loading board page file=%s size=%dx%d"

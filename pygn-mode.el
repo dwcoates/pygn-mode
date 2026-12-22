@@ -2278,7 +2278,79 @@ the board lists SOURCE's games and marks the one containing POS."
     (pygn-mode--display-board-buffer buf nil)
     (pygn-mode-xwidget-fit-to-window buf)
     (pygn-mode-xwidget-push buf "setGames" games)
-    (pygn-mode-xwidget-push buf "setState" state)))
+    (pygn-mode-xwidget-push buf "setState" state)
+    (pygn-mode--board-install-keys buf source)))
+
+;;; Board keys
+
+;; Clicking the xwidget board selects its window, away from the PGN buffer
+;; and its keys.  So the board buffer answers the keys which the PGN buffer
+;; binds to these commands, and runs them in the PGN buffer.
+
+(defconst pygn-mode--board-relayed-commands
+  '((pygn-mode-next-move                       . nil)
+    (pygn-mode-previous-move                   . nil)
+    (pygn-mode-next-game                       . nil)
+    (pygn-mode-previous-game                   . nil)
+    (pygn-mode-ivy-jump-to-game-by-any-header  . nil)
+    (pygn-mode-ivy-jump-to-game-by-fen         . nil)
+    (pygn-mode-next-move-follow-board          . t)
+    (pygn-mode-previous-move-follow-board      . t)
+    (pygn-mode-flip-board                      . t))
+  "Alist of (COMMAND . DISPLAYS-BOARD) which work from the board buffer.
+DISPLAYS-BOARD is non-nil when COMMAND itself updates the board.")
+
+(defun pygn-mode--board-live-source ()
+  "Return the board's PGN buffer; signal when it is gone."
+  (unless (buffer-live-p pygn-mode--board-source-buffer)
+    (pygn-mode--log "board: no live source buffer source=%S" pygn-mode--board-source-buffer)
+    (error "The PGN buffer shown on the board is gone"))
+  pygn-mode--board-source-buffer)
+
+(defun pygn-mode--board-relay (command)
+  "Run COMMAND in the board's PGN buffer, and show the resulting position."
+  (let* ((source (pygn-mode--board-live-source))
+         (win (get-buffer-window source))
+         (run (lambda ()
+                (call-interactively command)
+                (unless (alist-get command pygn-mode--board-relayed-commands)
+                  (pygn-mode-display-variation-board-at-pos (point))))))
+    ;; WHY: a displayed buffer has a point per window, and only moving the
+    ;; selected window's point moves the one the reader sees.
+    (if win
+        (with-selected-window win (funcall run))
+      (with-current-buffer source (funcall run)))))
+
+(defun pygn-mode-board-end-preview ()
+  "Return the xwidget board from an engine line to the current position."
+  (interactive)
+  (pygn-mode-xwidget-call (get-buffer pygn-mode-board-buffer-name) "endPreview" "null"))
+
+(defun pygn-mode--board-keymap (source)
+  "Return a keymap relaying the keys SOURCE binds to board commands."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [escape] #'pygn-mode-board-end-preview)
+    (dolist (command (mapcar #'car pygn-mode--board-relayed-commands))
+      (dolist (key (with-current-buffer source (where-is-internal command)))
+        (unless (memq (aref key 0) '(menu-bar tool-bar tab-bar))
+          (define-key map key
+            (lambda ()
+              (interactive)
+              (pygn-mode--board-relay command))))))
+    map))
+
+(defun pygn-mode--board-install-keys (buf source)
+  "Make the xwidget board in BUF answer SOURCE's board keys.
+The keys are read once per board and SOURCE, since finding them is slow
+compared to stepping through moves."
+  (with-current-buffer buf
+    (unless (eq source (get-text-property (point-min) 'pygn-keys-source))
+      (let ((inhibit-read-only t))
+        ;; WHY a `keymap' text property: it outranks emulation-mode maps such
+        ;; as evil's, which would otherwise take single-letter keys here.
+        (add-text-properties (point-min) (point-max)
+                             (list 'pygn-keys-source source
+                                   'keymap (pygn-mode--board-keymap source)))))))
 
 ;;; Board games list
 
@@ -2335,10 +2407,7 @@ The list is cached until SOURCE changes."
 
 (defun pygn-mode--board-goto-game (index)
   "Move to game INDEX of the board's source buffer and show it on the board."
-  (let ((source pygn-mode--board-source-buffer))
-    (unless (buffer-live-p source)
-      (pygn-mode--log "board: goto-game with no live source buffer index=%s" index)
-      (error "The PGN buffer shown on the board is gone"))
+  (let ((source (pygn-mode--board-live-source)))
     (let ((game (cl-find index (pygn-mode--board-games source)
                          :key (lambda (g) (plist-get g :index)))))
       (unless game
