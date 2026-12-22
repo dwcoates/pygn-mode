@@ -1,9 +1,12 @@
 /* Look follows chess.com's green board: cream/green squares, yellow
    last-move highlights, coordinates inside the edge squares. */
+/* The one background behind the board, the games list and the panel. */
+:root { --ground: #14110e; }
+
 html, body {
   margin: 0;
   height: 100%;
-  background: #312e2b;
+  background: var(--ground);
   overflow: hidden;
 }
 
@@ -116,7 +119,7 @@ html, body {
 .panel {
   display: flex;
   flex-direction: column;
-  background: #262421;
+  background: var(--ground);
   border-left: 1px solid #3c3a37;
   min-height: 0;
 }
@@ -179,7 +182,7 @@ button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: defaul
 .games {
   display: flex;
   flex-direction: column;
-  background: #262421;
+  background: var(--ground);
   border-right: 1px solid #3c3a37;
   min-height: 0;
   min-width: 0;
