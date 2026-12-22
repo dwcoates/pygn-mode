@@ -153,17 +153,19 @@ Binds `calls' (newest first), the `props' hash of xwidget properties, and
 (ert-deftest pygn-mode-xwidget-ensure-board-05 nil
   "A buffer holding a board is killed without a question; other buffers still ask."
   (pygn-mode-xwidget-test-with-api
-    (let ((kill-buffer-query-functions '(xwidget-kill-buffer-query-function other))
-          (buf (generate-new-buffer " *xw-test*")))
-      (unwind-protect
-          (cl-letf (((symbol-function 'pygn-mode-xwidget--board-html-file)
-                     (lambda () (expand-file-name "pygn_server.py" pygn-mode-script-directory))))
-            (pygn-mode-xwidget-ensure-board buf 'my-handler)
-            (should (equal '(other) (buffer-local-value 'kill-buffer-query-functions buf)))
-            (should (memq 'xwidget-kill-buffer-query-function
-                          (default-value 'kill-buffer-query-functions))))
-        (with-current-buffer buf (kill-local-variable 'kill-buffer-query-functions))
-        (let ((kill-buffer-query-functions nil)) (kill-buffer buf))))))
+    ;; Emacs 27 also runs these functions when killing temp buffers, so both
+    ;; must be callable.
+    (cl-letf (((symbol-function 'xwidget-kill-buffer-query-function) (lambda () t))
+              ((symbol-function 'pygn-mode-xwidget-test-other-query) (lambda () t))
+              ((symbol-function 'pygn-mode-xwidget--board-html-file)
+               (lambda () (expand-file-name "pygn_server.py" pygn-mode-script-directory))))
+      (let ((kill-buffer-query-functions '(xwidget-kill-buffer-query-function
+                                           pygn-mode-xwidget-test-other-query)))
+        (with-temp-buffer
+          (pygn-mode-xwidget-ensure-board (current-buffer) 'my-handler)
+          (should (equal '(pygn-mode-xwidget-test-other-query) kill-buffer-query-functions))
+          (should (memq 'xwidget-kill-buffer-query-function
+                        (default-value 'kill-buffer-query-functions))))))))
 
 ;;; push-state and callback
 
