@@ -5,7 +5,7 @@
 ;; Author: Dodge Coates and Roland Walker
 ;; Homepage: https://github.com/dwcoates/pygn-mode
 ;; URL: https://raw.githubusercontent.com/dwcoates/pygn-mode/master/pygn-mode.el
-;; Version: 0.6.3
+;; Version: 0.7.0
 ;; Last-Updated: 16 Dec 2024
 ;; Package-Requires: ((emacs "27.1") (tree-sitter "0.18.0") (tree-sitter-langs "0.12.242") (uci-mode "0.5.4") (nav-flash "1.0.0") (ivy "0.10.0"))
 ;; Keywords: data, games, chess
@@ -111,16 +111,22 @@
 ;;     tree-sitter.el and tree-sitter-langs.el
 
 ;;     Python and the chess library are needed for numerous features such
-;;     as SVG board images:
+;;     as board display and FENs:
 
 ;;         https://pypi.org/project/chess/
 
 ;;     A version of the Python chess library is bundled with this package.
 ;;     Note that the chess library has its own license (GPL3+).
 
+;;     In a graphical Emacs built with xwidgets, the board is a web page in
+;;     an xwidget-webkit buffer, bundled as lib/pygn-board.html (built from
+;;     board/ with `make board'; Node is only needed to rebuild it).  Without
+;;     xwidgets, or with `pygn-mode-board-use-xwidget' set to nil, it is an
+;;     SVG image.  Non-graphical Emacs displays a text board.
+
 ;;; Code:
 
-(defconst pygn-mode-version "0.6.3")
+(defconst pygn-mode-version "0.7.0")
 
 ;;; Imports
 
@@ -132,6 +138,8 @@
 (require 'tree-sitter)
 (require 'tree-sitter-hl)
 (require 'tree-sitter-langs)
+(require 'pygn-mode-xwidget)
+(require 'pygn-mode-analysis)
 
 ;;; Declarations
 
@@ -177,10 +185,20 @@ ignore the bundled library and use only the system `$PYTHONPATH'."
   :group 'pygn
   :type 'string)
 
-(defcustom pygn-mode-board-size 400
-  "Size for graphical board display, expressed as pixels-per-side."
+(defcustom pygn-mode-board-use-xwidget t
+  "Whether the graphical board is the interactive xwidget board.
+
+When non-nil, a graphical Emacs built with xwidgets shows the xwidget
+board, with its games list and engine analysis.  When nil, or when this
+Emacs has no xwidgets, the graphical board is a static SVG image."
   :group 'pygn
-  :type 'int)
+  :type 'boolean)
+
+(defcustom pygn-mode-board-size 400
+  "Size of the SVG board, expressed as pixels-per-side.
+The xwidget board scales to its window instead."
+  :group 'pygn
+  :type 'integer)
 
 (defcustom pygn-mode-board-flipped nil
   "If non-nil, display the board flipped."
@@ -930,6 +948,43 @@ To produce a flag which takes no options, give a plist value of t."
   (when pygn-mode-server-stderr-buffer-name
     (get-buffer-create pygn-mode-server-stderr-buffer-name)))
 
+(defun pygn-mode--server-command (extra-args)
+  "Return the command line of a `pygn_server.py' process, with EXTRA-ARGS."
+  (append
+   (list pygn-mode-python-executable
+         "-u"
+         (expand-file-name "pygn_server.py" pygn-mode-script-directory)
+         "-")
+   extra-args
+   ;; Pass log file and debug flag to the server so its own
+   ;; [pygn-mode] log lines land in the same file as the
+   ;; Elisp-side log lines when pygn-mode-log-file is set.
+   (when pygn-mode-log-file
+     (list "--log-file"
+           (expand-file-name pygn-mode-log-file)))
+   (when (eq pygn-mode-debug 'verbose)
+     (list "--debug"))))
+
+(defun pygn-mode--make-process (&rest args)
+  "Call `make-process' with ARGS.  The single wrapper tests mock."
+  (apply #'make-process args))
+
+(defun pygn-mode--start-server-process (name extra-args &rest process-args)
+  "Start a `pygn_server.py' process called NAME with EXTRA-ARGS; return it.
+PROCESS-ARGS are further `make-process' keywords (:buffer, :filter, ...)."
+  (let ((process-environment (cl-copy-list process-environment)))
+    (when pygn-mode-pythonpath
+      (pygn-mode--set-python-path))
+    (setenv "PYTHONIOENCODING" "UTF-8")
+    (apply #'pygn-mode--make-process
+           :name name
+           :noquery t
+           :coding 'utf-8
+           :connection-type 'pipe
+           :stderr (or (pygn-mode--get-stderr-buffer) null-device)
+           :command (pygn-mode--server-command extra-args)
+           process-args)))
+
 (defun pygn-mode--server-start (&optional force)
   "Initialize `pygn-mode--server-process'.
 
@@ -944,32 +999,11 @@ Optionally FORCE recreation if the server already exists."
                   pygn-mode-script-directory
                   (if force "t" "nil"))
   (message "Initializing pygn-mode server process%s." (if force " (forcing)" ""))
-  (let ((process-environment (cl-copy-list process-environment)))
-    (when pygn-mode-pythonpath
-      (pygn-mode--set-python-path))
-    (setenv "PYTHONIOENCODING" "UTF-8")
-    (setq pygn-mode--server-buffer (get-buffer-create pygn-mode--server-buffer-name))
-    (setq pygn-mode--server-process
-          (make-process :name "pygn-mode-server"
-                        :buffer pygn-mode--server-buffer
-                        :noquery t
-                        :sentinel #'ignore
-                        :coding 'utf-8
-                        :connection-type 'pipe
-                        :stderr (or (pygn-mode--get-stderr-buffer) null-device)
-                        :command (append
-                                  (list pygn-mode-python-executable
-                                        "-u"
-                                        (expand-file-name "pygn_server.py" pygn-mode-script-directory)
-                                        "-")
-                                  ;; Pass log file and debug flag to the server so its own
-                                  ;; [pygn-mode] log lines land in the same file as the
-                                  ;; Elisp-side log lines when pygn-mode-log-file is set.
-                                  (when pygn-mode-log-file
-                                    (list "--log-file"
-                                          (expand-file-name pygn-mode-log-file)))
-                                  (when (eq pygn-mode-debug 'verbose)
-                                    (list "--debug"))))))
+  (setq pygn-mode--server-buffer (get-buffer-create pygn-mode--server-buffer-name))
+  (setq pygn-mode--server-process
+        (pygn-mode--start-server-process "pygn-mode-server" nil
+                                         :buffer pygn-mode--server-buffer
+                                         :sentinel #'ignore))
   (let ((startup-response (pygn-mode--server-receive)))
     (if (string-match-p (regexp-quote "Server started.") startup-response)
         (pygn-mode--log "server-start: server ready pid=%s"
@@ -994,7 +1028,7 @@ The server request format is documented more completely at doc/server.md
 in the source distribution for `pygn-mode'.
 
 :COMMAND should be a symbol such as :pgn-to-fen, which is a command
-known by the server.  :OPTIONS should be a plist such as (:pixels 400)
+known by the server.  :OPTIONS should be a plist such as (:flipped t)
 in which the keys correspond to argparse arguments known by the server.
 :PAYLOAD-TYPE should be a symbol such as :pgn, identifying the type of the
 data payload, and :PAYLOAD may contain arbitrary data."
@@ -1002,20 +1036,25 @@ data payload, and :PAYLOAD may contain arbitrary data."
     (error "The pygn-mode server is not running -- cannot send a message"))
   (pygn-mode--log-verbose "server-send: cmd=%s payload-type=%s payload-len=%d"
                            command payload-type (length payload))
-  (setq payload (replace-regexp-in-string "\n" "\\\\n" payload))
-  (setq payload (replace-regexp-in-string "[\n\r]*$" "\n" payload))
   (process-send-string
    pygn-mode--server-process
-   (mapconcat #'identity
-              (list
-               (symbol-name :version)
-               pygn-mode-version
-               (symbol-name command)
-               (pygn-mode--opts-to-argparse options)
-               "--"
-               (symbol-name payload-type)
-               payload)
-              " ")))
+   (pygn-mode--format-request command options payload-type payload)))
+
+(defun pygn-mode--format-request (command options payload-type payload)
+  "Return the one-line server request for COMMAND, OPTIONS, PAYLOAD-TYPE, PAYLOAD.
+The arguments are as documented at `pygn-mode--server-send'."
+  (setq payload (replace-regexp-in-string "\n" "\\\\n" payload))
+  (setq payload (replace-regexp-in-string "[\n\r]*$" "\n" payload))
+  (mapconcat #'identity
+             (list
+              (symbol-name :version)
+              pygn-mode-version
+              (symbol-name command)
+              (pygn-mode--opts-to-argparse options)
+              "--"
+              (symbol-name payload-type)
+              payload)
+             " "))
 
 (defun pygn-mode--server-receive (&optional needs-engine)
   "Receive a response after `pygn-mode--server-send'.
@@ -1092,37 +1131,47 @@ The request is denoted by COMMAND."
        :payload       pgn))))
 
 ;; it is a bit muddy that the parser is permitted to restart the server
+(defun pygn-mode--split-response (response)
+  "Split server RESPONSE into the list (VERSION TYPE PAYLOAD).
+
+VERSION is the response's version string, or nil when the response has
+no :version.  TYPE is a keyword and PAYLOAD a string; both are nil when
+the part after the version is malformed.  An empty RESPONSE signals."
+  (save-match-data
+    (setq response (replace-regexp-in-string "\n+\\'" "" response))
+    (when (string= "" response)
+      (error "Bad response from `pygn-mode' server -- empty response"))
+    (if (not (string-match "\\`:version\\s-+\\(\\S-+\\)\\s-+\\(.*\\)" response))
+        (list nil nil nil)
+      (let ((version (match-string 1 response))
+            (rest (match-string 2 response)))
+        (if (string-match "\\`\\(:\\S-+\\)\\(.*\\)" rest)
+            (list version
+                  (intern (match-string 1 rest))
+                  (replace-regexp-in-string "\\`\s-*" "" (match-string 2 rest)))
+          (list version nil nil))))))
+
 (defun pygn-mode--parse-response (response)
   "Parse RESPONSE string into a list of payload-id and payload.
 
 Restart `pygn-mode--server-process' if the response version string does
 not match the client."
-  (let ((response-version nil))
-    (save-match-data
-      (setq response (replace-regexp-in-string "\n+\\'" "" response))
-      (when (string= "" response)
-        (error "Bad response from `pygn-mode' server -- empty response"))
-      (unless (string-match
-               "\\`:version\\s-+\\(\\S-+\\)\\s-+\\(.*\\)" response)
-        (pygn-mode--log "parse-response: no :version in response=%S restarting" response)
-        (pygn-mode--server-start 'force)
-        (error "Bad response from `pygn-mode' server -- no :version.  Attempted restart"))
-      (setq response-version (match-string 1 response))
-      (setq response (match-string 2 response))
-      (unless (equal response-version pygn-mode-version)
-        (pygn-mode--log "parse-response: version mismatch expected=%s got=%s restarting"
-                        pygn-mode-version response-version)
-        (pygn-mode--server-start 'force)
-        (error "Bad response from `pygn-mode' server -- unexpected :version value: '%s'.  Attempted restart" response-version))
-      (unless (string-match
-               "\\`\\(:\\S-+\\)\\(.*\\)" response)
-        (pygn-mode--log "parse-response: malformed response=%S" response)
-        (error "Bad response from `pygn-mode' server"))
-      (let ((parsed (list (intern (match-string 1 response))
-                          (replace-regexp-in-string "\\`\s-*" "" (match-string 2 response)))))
-        (pygn-mode--log-verbose "parse-response: type=%s payload-len=%d"
-                                 (car parsed) (length (cadr parsed)))
-        parsed))))
+  (pcase-let ((`(,response-version ,type ,payload) (pygn-mode--split-response response)))
+    (unless response-version
+      (pygn-mode--log "parse-response: no :version in response=%S restarting" response)
+      (pygn-mode--server-start 'force)
+      (error "Bad response from `pygn-mode' server -- no :version.  Attempted restart"))
+    (unless (equal response-version pygn-mode-version)
+      (pygn-mode--log "parse-response: version mismatch expected=%s got=%s restarting"
+                      pygn-mode-version response-version)
+      (pygn-mode--server-start 'force)
+      (error "Bad response from `pygn-mode' server -- unexpected :version value: '%s'.  Attempted restart" response-version))
+    (unless type
+      (pygn-mode--log "parse-response: malformed response=%S" response)
+      (error "Bad response from `pygn-mode' server"))
+    (pygn-mode--log-verbose "parse-response: type=%s payload-len=%d"
+                            type (length payload))
+    (list type payload)))
 
 ;; multi-node adaptation of tree-sitter-node-at-pos
 (defun pygn-mode--named-nodes-at-pos (&optional type pos)
@@ -1451,8 +1500,11 @@ subvariations that encompass POS."
 
 Identical to `pygn-mode-pgn-at-pos' except that a stub value is returned
 when POS is not inside a game."
-  (or (pygn-mode-pgn-at-pos pos)
-      "[Event \"?\"]\n\n*\n"))
+  (pygn-mode--pgn-or-stub (pygn-mode-pgn-at-pos pos)))
+
+(defun pygn-mode--pgn-or-stub (pgn)
+  "Return PGN, or a stub game when PGN is nil (a position outside any game)."
+  (or pgn "[Event \"?\"]\n\n*\n"))
 
 (defun pygn-mode-pgn-at-pos-as-if-variation (pos)
   "Return a single-game PGN string as if a variation had been played.
@@ -1500,8 +1552,27 @@ FORMAT may be either `svg' or `text'."
                    :payload-type :pgn
                    :payload      pgn)))
     (cl-callf pygn-mode--parse-response response)
-    (unless (memq (car response) '(:board-svg :board-text))
-      (pygn-mode--log "pgn-to-board: unexpected response type=%s" (car response))
+    (unless (eq (car response) (intern (format ":board-%s" format)))
+      (pygn-mode--log "pgn-to-board: unexpected response type=%s format=%s" (car response) format)
+      (error "Bad response from `pygn-mode' server"))
+    (cadr response)))
+
+(defun pygn-mode-pgn-to-board-state (pgn)
+  "Return the JSON board state string for the position after PGN.
+
+The JSON holds the FEN, the last move's squares and whether the board is
+flipped (`pygn-mode-board-flipped'), and is what the xwidget board page
+consumes."
+  (pygn-mode--log-verbose "pgn-to-board-state: pgn-len=%d flipped=%s"
+                          (length pgn) pygn-mode-board-flipped)
+  (let ((response (pygn-mode--server-query
+                   :command      :pgn-to-board-state
+                   :options      `(:flipped ,pygn-mode-board-flipped)
+                   :payload-type :pgn
+                   :payload      pgn)))
+    (cl-callf pygn-mode--parse-response response)
+    (unless (eq :board-state (car response))
+      (pygn-mode--log "pgn-to-board-state: unexpected response type=%s" (car response))
       (error "Bad response from `pygn-mode' server"))
     (cadr response)))
 
@@ -1533,6 +1604,25 @@ FORMAT may be either `svg' or `text'."
                  nil)))
       (nav-flash-show beg end))))
 
+(defun pygn-mode--map-games (function)
+  "Call FUNCTION on each game of the buffer, in order; return the results.
+FUNCTION receives the game's node and its header node, which is nil for a
+game with no headers."
+  (let* ((results nil)
+         (root-node (tsc-root-node tree-sitter-tree))
+         (max-count (tsc-count-children root-node))
+         (index 0)
+         (game-node nil))
+    (while (< index max-count)
+      (setq game-node (tsc-get-nth-child root-node index))
+      (cl-incf index)
+      (when (and game-node (eq 'game (tsc-node-type game-node)))
+        (push (funcall function game-node
+                       (tree-sitter-node-at-pos 'header
+                                                (tsc-node-start-position game-node)))
+              results)))
+    (nreverse results)))
+
 (defun pygn-mode-all-header-coordinates ()
   "Find PGN headers for all games in the buffer.
 
@@ -1541,32 +1631,20 @@ strings from header tagpairs of games, and POS is the starting position of a
 game in the buffer.
 
 For use in `pygn-mode-ivy-jump-to-game-by-any-header'."
-  (let* ((header-coordinates nil)
-         (root-node (tsc-root-node tree-sitter-tree))
-         (max-count (tsc-count-children root-node))
-         (index 0)
-         (game-node nil)
-         (header-node nil))
-    (while (< index max-count)
-      (setq game-node (tsc-get-nth-child root-node index))
-      (cl-incf index)
-      (when (and game-node (eq 'game (tsc-node-type game-node)))
-        (setq header-node
-              (tree-sitter-node-at-pos 'header
-                                       (tsc-node-start-position game-node)))
-        (when header-node
-          (push (cons (replace-regexp-in-string
-                       "\\`\\s-+" ""
-                       (replace-regexp-in-string
-                        "\\s-+\\'" ""
-                        (replace-regexp-in-string
-                         "[\r\n]" " "
-                         (replace-regexp-in-string
-                          "^\\[\\S-+\\s-+\"[?.]*\"\\]" ""
-                          (tsc-node-text header-node)))))
-                      (tsc-node-start-position header-node))
-                header-coordinates))))
-    (nreverse header-coordinates)))
+  (delq nil
+        (pygn-mode--map-games
+         (lambda (_game-node header-node)
+           (when header-node
+             (cons (replace-regexp-in-string
+                    "\\`\\s-+" ""
+                    (replace-regexp-in-string
+                     "\\s-+\\'" ""
+                     (replace-regexp-in-string
+                      "[\r\n]" " "
+                      (replace-regexp-in-string
+                       "^\\[\\S-+\\s-+\"[?.]*\"\\]" ""
+                       (tsc-node-text header-node)))))
+                   (tsc-node-start-position header-node)))))))
 
 (defun pygn-mode-fen-coordinates ()
   "Find PGN FEN headers for all games in the buffer.
@@ -1712,7 +1790,8 @@ For use in `pygn-mode-ivy-jump-to-game-by-fen'."
   "A major-mode for displaying chess boards."
   :group 'pygn
   :abbrev-table nil
-  :syntax-table nil)
+  :syntax-table nil
+  (add-hook 'kill-buffer-hook #'pygn-mode--board-kill-analysis nil t))
 
 ;;; Minor-mode definition
 
@@ -2094,7 +2173,7 @@ clipboard when running a GUI Emacs."
   "Flip the board display."
   (interactive)
   (setq pygn-mode-board-flipped (not pygn-mode-board-flipped))
-  (pygn-mode-display-gui-board-at-pos (point)))
+  (pygn-mode-display-board-at-pos (point)))
 
 (defun pygn-mode-display-fen-at-pos (pos)
   "Display the FEN corresponding to the point in a separate buffer.
@@ -2156,56 +2235,349 @@ default depth is defined by `pygn-mode-default-engine-depth'."
         (set-window-dedicated-p win t)
         (resize-temp-buffer-window win)))))
 
+;; WHY: the window is only sized to its content for SVG and text boards.  An xwidget
+;; board has one placeholder character, so fitting would shrink its window to
+;; nothing; its page scales to whatever window it gets.
+(defun pygn-mode--display-board-buffer (buf fit-to-content)
+  "Display board buffer BUF, reusing its window if it has one.
+A newly created window is dedicated, and when FIT-TO-CONTENT is non-nil also
+resized to BUF's contents."
+  (let ((win (get-buffer-window buf)))
+    (display-buffer buf '(display-buffer-reuse-window))
+    (unless win
+      (setq win (get-buffer-window buf))
+      (set-window-dedicated-p win t)
+      (when fit-to-content
+        (resize-temp-buffer-window win)))))
+
+(defvar pygn-mode--board-source-buffer nil
+  "The PGN buffer whose position the xwidget board shows last.
+The board's games list is this buffer's, and a game picked there is jumped
+to in this buffer.")
+
+(defun pygn-mode-display-xwidget-board-at-pos (pos)
+  "Display the xwidget board corresponding to POS in a separate buffer.
+
+The board is a web page in an xwidget-webkit session.  Repeated calls update
+the same page in place.  Signal a `user-error' when this Emacs cannot host an
+xwidget."
+  (interactive "d")
+  (pygn-mode--display-xwidget-board (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+
+(defun pygn-mode--display-xwidget-board (pgn source pos)
+  "Show the position after PGN on the xwidget board.
+SOURCE is the PGN buffer and POS the position in it the board stands for;
+the board lists SOURCE's games and marks the one containing POS."
+  (pygn-mode--log-verbose "display-xwidget-board: pos=%d source=%s" pos (buffer-name source))
+  (pygn-mode-xwidget-require-support)
+  (let ((state (pygn-mode-pgn-to-board-state pgn))
+        (games (pygn-mode--board-games-json source pos))
+        (buf (pygn-mode--get-or-create-board-buffer)))
+    (setq pygn-mode--board-source-buffer source)
+    (pygn-mode-xwidget-ensure-board buf #'pygn-mode--board-on-page-message)
+    (pygn-mode--display-board-buffer buf nil)
+    (pygn-mode-xwidget-fit-to-window buf)
+    (pygn-mode-xwidget-push buf "setGames" games)
+    (pygn-mode-xwidget-push buf "setState" state)
+    (pygn-mode--board-install-keys buf source)))
+
+;;; Board keys
+
+;; Clicking the xwidget board selects its window, away from the PGN buffer
+;; and its keys.  So the board buffer answers the keys which the PGN buffer
+;; binds to these commands, and runs them in the PGN buffer.
+
+(defconst pygn-mode--board-relayed-commands
+  '((pygn-mode-next-move                       . nil)
+    (pygn-mode-previous-move                   . nil)
+    (pygn-mode-next-game                       . nil)
+    (pygn-mode-previous-game                   . nil)
+    (pygn-mode-ivy-jump-to-game-by-any-header  . nil)
+    (pygn-mode-ivy-jump-to-game-by-fen         . nil)
+    (pygn-mode-next-move-follow-board          . t)
+    (pygn-mode-previous-move-follow-board      . t)
+    (pygn-mode-flip-board                      . t))
+  "Alist of (COMMAND . DISPLAYS-BOARD) which work from the board buffer.
+DISPLAYS-BOARD is non-nil when COMMAND itself updates the board.")
+
+(defun pygn-mode--board-live-source ()
+  "Return the board's PGN buffer; signal when it is gone."
+  (unless (buffer-live-p pygn-mode--board-source-buffer)
+    (pygn-mode--log "board: no live source buffer source=%S" pygn-mode--board-source-buffer)
+    (error "The PGN buffer shown on the board is gone"))
+  pygn-mode--board-source-buffer)
+
+(defun pygn-mode--board-relay (command)
+  "Run COMMAND in the board's PGN buffer, and show the resulting position."
+  (let* ((source (pygn-mode--board-live-source))
+         (win (get-buffer-window source))
+         (run (lambda ()
+                (call-interactively command)
+                (unless (alist-get command pygn-mode--board-relayed-commands)
+                  (pygn-mode-display-variation-board-at-pos (point))))))
+    ;; WHY: a displayed buffer has a point per window, and only moving the
+    ;; selected window's point moves the one the reader sees.
+    (if win
+        (with-selected-window win (funcall run))
+      (with-current-buffer source (funcall run)))))
+
+(defun pygn-mode-board-end-preview ()
+  "Return the xwidget board from an engine line to the current position."
+  (interactive)
+  (pygn-mode-xwidget-call (get-buffer pygn-mode-board-buffer-name) "endPreview" "null"))
+
+(defun pygn-mode--board-keymap (source)
+  "Return a keymap relaying the keys SOURCE binds to board commands."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [escape] #'pygn-mode-board-end-preview)
+    (dolist (command (mapcar #'car pygn-mode--board-relayed-commands))
+      (dolist (key (with-current-buffer source (where-is-internal command)))
+        (unless (memq (aref key 0) '(menu-bar tool-bar tab-bar))
+          (define-key map key
+            (lambda ()
+              (interactive)
+              (pygn-mode--board-relay command))))))
+    map))
+
+(defun pygn-mode--board-install-keys (buf source)
+  "Make the xwidget board in BUF answer SOURCE's board keys.
+The keys are read once per board and SOURCE, since finding them is slow
+compared to stepping through moves."
+  (with-current-buffer buf
+    (unless (eq source (get-text-property (point-min) 'pygn-keys-source))
+      (let ((inhibit-read-only t))
+        ;; WHY a `keymap' text property: it outranks emulation-mode maps such
+        ;; as evil's, which would otherwise take single-letter keys here.
+        (add-text-properties (point-min) (point-max)
+                             (list 'pygn-keys-source source
+                                   'keymap (pygn-mode--board-keymap source)))))))
+
+;;; Board games list
+
+(defvar-local pygn-mode--board-games-cache nil
+  "Cons of (MODIFIED-TICK . GAMES) for this PGN buffer's games list.")
+
+(defun pygn-mode--board-header-tags (header-text)
+  "Return an alist of (TAG . VALUE) for the tag pairs in HEADER-TEXT."
+  (let ((tags nil) (start 0))
+    (while (string-match "\\[\\([A-Za-z0-9_]+\\)[ \t]+\"\\(\\(?:[^\"\\\\]\\|\\\\.\\)*\\)\"[ \t]*\\]"
+                         header-text start)
+      (push (cons (match-string 1 header-text)
+                  (replace-regexp-in-string "\\\\\\(.\\)" "\\1" (match-string 2 header-text)))
+            tags)
+      (setq start (match-end 0)))
+    (nreverse tags)))
+
+(defun pygn-mode--board-games (source)
+  "Return the games of the PGN buffer SOURCE as plists, in order.
+Each has :index, :start (the game's buffer position) and :white, :black,
+:result, :event and :date from its headers, \"?\" where a tag is absent.
+The list is cached until SOURCE changes."
+  (with-current-buffer source
+    (let ((tick (buffer-chars-modified-tick)))
+      (unless (eql tick (car pygn-mode--board-games-cache))
+        (let ((index -1))
+          (setq pygn-mode--board-games-cache
+                (cons tick
+                      (pygn-mode--map-games
+                       (lambda (game-node header-node)
+                         (let ((tags (and header-node
+                                          (pygn-mode--board-header-tags (tsc-node-text header-node)))))
+                           (cl-flet ((tag (name) (or (cdr (assoc name tags)) "?")))
+                             (list :index (cl-incf index)
+                                   :start (tsc-node-start-position game-node)
+                                   :white (tag "White") :black (tag "Black")
+                                   :result (tag "Result") :event (tag "Event")
+                                   :date (tag "Date"))))))))))
+      (cdr pygn-mode--board-games-cache))))
+
+(defun pygn-mode--board-games-json (source pos)
+  "Return the games list JSON for the board: SOURCE's games, current at POS."
+  (let* ((games (pygn-mode--board-games source))
+         (start (with-current-buffer source (pygn-mode-game-start-position pos)))
+         (current (and start (cl-find start games
+                                      :key (lambda (g) (plist-get g :start))))))
+    (json-serialize
+     (list :source (buffer-name source)
+           :current (if current (plist-get current :index) :null)
+           :games (vconcat
+                   (mapcar (lambda (g) (cl-loop for (k v) on g by #'cddr
+                                                unless (eq k :start) append (list k v)))
+                           games))))))
+
+(defun pygn-mode--board-goto-game (index)
+  "Move to game INDEX of the board's source buffer and show it on the board."
+  (let ((source (pygn-mode--board-live-source)))
+    (let ((game (cl-find index (pygn-mode--board-games source)
+                         :key (lambda (g) (plist-get g :index)))))
+      (unless game
+        (pygn-mode--log "board: goto-game with unknown index=%s source=%s" index (buffer-name source))
+        (error "The PGN buffer %s has no game %s" (buffer-name source) index))
+      (with-current-buffer source
+        (goto-char (plist-get game :start))
+        (let ((win (get-buffer-window source)))
+          (when win
+            (set-window-point win (point))))
+        (pygn-mode-display-board-at-pos (point))))))
+
+;; The board page asks for engine analysis by posting JSON messages, which
+;; arrive at `pygn-mode--board-on-page-message'; they are relayed to the
+;; analysis server (pygn-mode-analysis.el), whose streamed output comes back
+;; through `pygn-mode--board-on-analysis-output' into the page.  Each
+;; analysis carries the page's request id, so the page drops the updates of
+;; a superseded request itself.
+
+(defun pygn-mode--board-parse-page-message (raw)
+  "Return the page message RAW, a JSON object string, as a plist."
+  (condition-case err
+      (let ((message (json-parse-string raw :object-type 'plist)))
+        (unless (and (listp message) (stringp (plist-get message :kind)))
+          (error "Not an object with a string \"kind\""))
+        message)
+    (error
+     (pygn-mode--log "board: unreadable page message raw=%S error=%S" raw err)
+     (error "Unreadable message from the pygn-mode board page: %S" raw))))
+
+(defun pygn-mode--board-analysis-send (command options payload-type payload)
+  "Send COMMAND to the analysis server on the board's behalf.
+Its output comes back to `pygn-mode--board-on-analysis-output'.  OPTIONS,
+PAYLOAD-TYPE and PAYLOAD are as for `pygn-mode-analysis-send'."
+  (pygn-mode-analysis-send #'pygn-mode--board-on-analysis-output
+                           command options payload-type payload))
+
+(defun pygn-mode--board-on-page-message (raw)
+  "Carry out the request RAW that the board page posted."
+  (let* ((message (pygn-mode--board-parse-page-message raw))
+         (kind (plist-get message :kind)))
+    (pygn-mode--log-verbose "board: page message kind=%s" kind)
+    (pcase kind
+      ("analyze"
+       (pygn-mode--board-analysis-send
+        :analyze
+        `(:id      ,(plist-get message :id)
+          :lines   ,(plist-get message :lines)
+          :depth   ,(plist-get message :depth)
+          :threats ,(eq t (plist-get message :threats))
+          :engine  ,pygn-mode-engine-executable)
+        :fen (plist-get message :fen)))
+      ("goto-game"
+       (pygn-mode--board-goto-game (plist-get message :index)))
+      ("stop"
+       (pygn-mode--board-analysis-send :stop nil :none "-"))
+      ("config-get"
+       (pygn-mode--board-analysis-send :config-get nil :none "-"))
+      ("config-set"
+       (pygn-mode--board-analysis-send :config-set nil :json
+                                       (json-serialize (plist-get message :config))))
+      (_
+       (pygn-mode--log "board: unknown page message kind=%s raw=%S" kind raw)
+       (error "Unknown message kind from the pygn-mode board page: %s" kind)))))
+
+(defconst pygn-mode--board-analysis-page-functions
+  '((:analysis       . "onAnalysis")
+    (:analysis-error . "onAnalysisError")
+    (:config         . "setConfig"))
+  "The page function each analysis server response type is delivered to.")
+
+(defun pygn-mode--board-on-analysis-output (type payload)
+  "Deliver the analysis server's response TYPE with JSON PAYLOAD to the board."
+  (let ((buf (get-buffer pygn-mode-board-buffer-name)))
+    (if (not (and buf (pygn-mode-xwidget-board-in-buffer buf)))
+        ;; The board was closed while the engine still searched for it.
+        (progn
+          (pygn-mode--log "board: analysis output with no board type=%s; stopping analysis" type)
+          (pygn-mode-analysis-kill))
+      (pcase type
+        (:analysis-exit
+         (pygn-mode-xwidget-call
+          buf "onAnalysisError"
+          (json-serialize (list :id :null
+                                :message (format "The analysis server exited: %s" payload)))))
+        (_
+         (let ((function (alist-get type pygn-mode--board-analysis-page-functions)))
+           (unless function
+             (pygn-mode--log "board: unknown analysis response type=%s" type)
+             (error "Unknown response type from the pygn-mode analysis server: %s" type))
+           (pygn-mode-xwidget-call buf function payload)))))))
+
+(defun pygn-mode--board-kill-analysis ()
+  "Stop the analysis server when the board buffer goes away.
+Intended for the board buffer's `kill-buffer-hook'."
+  (pygn-mode-analysis-kill))
+
+;;; SVG and text boards
+
+(defun pygn-mode--display-static-board (insert-function)
+  "Fill the board buffer by calling INSERT-FUNCTION, and display it.
+The window is fitted to the inserted board."
+  (let ((buf (pygn-mode--get-or-create-board-buffer)))
+    (with-current-buffer buf
+      (let ((buffer-read-only nil))
+        (erase-buffer)
+        (funcall insert-function)
+        (goto-char (point-min))))
+    (pygn-mode--display-board-buffer buf t)))
+
 ;; interactive helper
 (defun pygn-mode--save-gui-board-at-pos (pos)
   "Save the board image corresponding to POS to a file."
-  (let* ((pygn-mode-board-size (completing-read "Pixels per side: " nil nil nil nil nil pygn-mode-board-size))
+  (let* ((pygn-mode-board-size (completing-read "Pixels per side: " nil nil nil nil nil
+                                                (number-to-string pygn-mode-board-size)))
          (filename (read-file-name "SVG filename: "))
          (svg-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'svg)))
     (with-temp-buffer
       (insert svg-data)
       (write-file filename))))
 
-(defun pygn-mode-display-gui-board-at-pos (pos)
-  "Display a GUI board corresponding to the point in a separate buffer.
-
-When called non-interactively, display the board corresponding to POS."
+(defun pygn-mode-display-svg-board-at-pos (pos)
+  "Display the SVG board corresponding to POS in a separate buffer."
   (interactive "d")
-  (pygn-mode--log-verbose "display-gui-board-at-pos: pos=%d buf=%s" pos (buffer-name))
-  (let* ((svg-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'svg))
-         (buf (pygn-mode--get-or-create-board-buffer))
-         (win (get-buffer-window buf)))
-    (with-current-buffer buf
-      (let ((buffer-read-only nil))
-        (setq cursor-type nil)
-        (erase-buffer)
-        (insert-image (create-image svg-data 'svg t))))
-    (display-buffer buf '(display-buffer-reuse-window))
-    (unless win
-      (setq win (get-buffer-window buf))
-      (set-window-dedicated-p win t)
-      (resize-temp-buffer-window win))))
+  (pygn-mode--display-svg-board (pygn-mode--pgn-at-pos-or-stub pos)))
+
+(defun pygn-mode--display-svg-board (pgn)
+  "Show the position after PGN as an SVG image."
+  (let ((svg-data (pygn-mode-pgn-to-board pgn 'svg)))
+    (pygn-mode--display-static-board
+     (lambda ()
+       (setq cursor-type nil)
+       (insert-image (create-image svg-data 'svg t))))))
 
 (defun pygn-mode-display-text-board-at-pos (pos)
   "Display a text board corresponding to the point in a separate buffer.
 
 When called non-interactively, display the board corresponding to POS."
   (interactive "d")
-  (let* ((text-data (pygn-mode-pgn-to-board (pygn-mode--pgn-at-pos-or-stub pos) 'text))
-         (buf (pygn-mode--get-or-create-board-buffer))
-         (win (get-buffer-window buf)))
-    (with-current-buffer buf
-      (let ((buffer-read-only nil))
-        (erase-buffer)
-        (insert (replace-regexp-in-string
-                 "\\\\n" "\n"
-                 text-data))
-        (goto-char (point-min))))
-    (display-buffer buf '(display-buffer-reuse-window))
-    (unless win
-      (setq win (get-buffer-window buf))
-      (set-window-dedicated-p win t)
-      (resize-temp-buffer-window win))))
+  (pygn-mode--display-text-board (pygn-mode--pgn-at-pos-or-stub pos)))
+
+(defun pygn-mode--display-text-board (pgn)
+  "Show the position after PGN as a text board."
+  (let ((text-data (pygn-mode-pgn-to-board pgn 'text)))
+    (pygn-mode--display-static-board
+     (lambda ()
+       (insert (replace-regexp-in-string
+                "\\\\n" "\n"
+                text-data))))))
+
+;;; Choosing a board
+
+(defun pygn-mode-display-gui-board-at-pos (pos)
+  "Display a GUI board corresponding to the point in a separate buffer.
+
+When called non-interactively, display the board corresponding to POS.
+`pygn-mode-board-use-xwidget' determines which GUI board it is."
+  (interactive "d")
+  (pygn-mode--display-gui-board (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos))
+
+(defun pygn-mode--display-gui-board (pgn source pos)
+  "Show the position after PGN, standing for POS in SOURCE, on a GUI board.
+The xwidget board when `pygn-mode-board-use-xwidget' is non-nil and this
+Emacs has xwidgets, otherwise the SVG board."
+  (let ((supported (pygn-mode-xwidget-supported-p)))
+    (pygn-mode--log-verbose "display-gui-board: use-xwidget=%s xwidget-supported=%s"
+                            pygn-mode-board-use-xwidget supported)
+    (if (and pygn-mode-board-use-xwidget supported)
+        (pygn-mode--display-xwidget-board pgn source pos)
+      (pygn-mode--display-svg-board pgn))))
 
 (defun pygn-mode-display-board-at-pos (pos &optional arg)
   "Display a board corresponding to the point in a separate buffer.
@@ -2220,13 +2592,16 @@ The board format will be determined automatically based on
 With optional universal prefix ARG, write a board image to a file,
 prompting for image size."
   (interactive "d\nP")
-  (cond
-   (arg
-    (pygn-mode--save-gui-board-at-pos pos))
-   ((display-graphic-p)
-    (pygn-mode-display-gui-board-at-pos pos))
-   (t
-    (pygn-mode-display-text-board-at-pos pos))))
+  (if arg
+      (pygn-mode--save-gui-board-at-pos pos)
+    (pygn-mode--display-board-pgn (pygn-mode--pgn-at-pos-or-stub pos) (current-buffer) pos)))
+
+(defun pygn-mode--display-board-pgn (pgn source pos)
+  "Show the position after PGN, standing for POS in SOURCE, on the board.
+A GUI board in a graphical Emacs, otherwise a text board."
+  (if (display-graphic-p)
+      (pygn-mode--display-gui-board pgn source pos)
+    (pygn-mode--display-text-board pgn)))
 
 (defun pygn-mode-mouse-display-variation-board (event)
   "Display the board corresponding to a mouse click in a separate buffer.
@@ -2237,27 +2612,18 @@ The board display respects variations."
   (interactive "@e")
   (set-buffer (window-buffer (posn-window (event-start event))))
   (goto-char (posn-point (event-start event)))
-  (let ((pgn (pygn-mode-pgn-at-pos-as-if-variation (point))))
-    ;; todo it might be a better design if a temp buffer wasn't needed here
-    (with-temp-buffer
-      (when pgn (insert pgn))
-      ;; todo re-running the mode seems wasteful
-      (pygn-mode)
-      (pygn-mode-display-board-at-pos (point)))))
+  (pygn-mode-display-variation-board-at-pos (point)))
 
 (defun pygn-mode-display-variation-board-at-pos (pos)
   "Respecting variations, display the board corresponding to the point.
 
 When called non-interactively, display the board corresponding to POS."
   (interactive "d")
-  (let ((pgn (pygn-mode-pgn-at-pos-as-if-variation pos)))
-    ;; todo it might be a better design if a temp buffer wasn't needed here
-    (with-temp-buffer
-      (when pgn (insert pgn))
-      ;; todo invoking the mode seems like it would be slow, compared to using
-      ;; the parse we already have
-      (pygn-mode)
-      (pygn-mode-display-board-at-pos (point-max)))))
+  ;; The variation PGN is a single line ending at POS, so the server's
+  ;; mainline replay of it is the position at POS.
+  (pygn-mode--display-board-pgn
+   (pygn-mode--pgn-or-stub (pygn-mode-pgn-at-pos-as-if-variation pos))
+   (current-buffer) pos))
 
 (defun pygn-mode-display-line-at-pos (pos)
   "Display the SAN line corresponding to the point in a separate buffer.
@@ -2438,7 +2804,8 @@ Place the board and UCI windows below the PGN window."
   (switch-to-buffer
    (pygn-mode--get-or-create-board-buffer))
   (split-window-horizontally)
-  (when (> (point-max) (point-min))
+  (when (and (> (point-max) (point-min))
+             (not (pygn-mode-xwidget-board-in-buffer (current-buffer))))
     (let ((fit-window-to-buffer-horizontally t))
       (fit-window-to-buffer (get-buffer-window (current-buffer)))))
   (other-window 1)
@@ -2461,7 +2828,8 @@ Place the board and UCI windows to the right of the PGN window."
   (switch-to-buffer
    (pygn-mode--get-or-create-board-buffer))
   (split-window-vertically)
-  (when (> (point-max) (point-min))
+  (when (and (> (point-max) (point-min))
+             (not (pygn-mode-xwidget-board-in-buffer (current-buffer))))
     (let ((fit-window-to-buffer-horizontally t))
       (fit-window-to-buffer (get-buffer-window (current-buffer)))))
   (other-window 1)

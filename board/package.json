@@ -1,0 +1,17 @@
+{
+  "name": "pygn-board",
+  "version": "0.7.0",
+  "private": true,
+  "description": "Chess board page hosted in pygn-mode's xwidget-webkit buffer",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

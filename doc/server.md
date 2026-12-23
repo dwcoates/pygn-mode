@@ -34,7 +34,7 @@ mandatory.
 Example:
 
 ```
-:version 0.5.0 :pgn-to-board -pixels=200 -- :pgn [Event "?"]\n[Site ...
+:version 0.7.0 :pgn-to-board-state -flipped -- :pgn [Event "?"]\n[Site ...
 ```
 
 ### `<version>`
@@ -48,7 +48,8 @@ The request `<command>` determines the action taken by the server.  Commands
 always begin with `:`.  Commands known at the time of writing are
 
  * `:pgn-to-fen` -- render a FEN from a PGN payload
- * `:pgn-to-board` -- render a board image from a PGN payload
+ * `:pgn-to-board` -- render an SVG or text board from a PGN payload
+ * `:pgn-to-board-state` -- report the FEN, last move and orientation for the xwidget board
  * `:pgn-to-score` -- render an engine score from a PGN payload
  * `:pgn-to-mainline` -- render the main line from a PGN payload
 
@@ -61,7 +62,11 @@ of writing are
  * `:pgn-to-fen`
    - _none_
  * `:pgn-to-board`
-   - `-pixels=<int>` -- the size of the board, corresponding to Elisp customizable variable `pygn-mode-board-size`
+   - `-board_format=svg|text` -- the board format, `svg` by default
+   - `-pixels=<int>` -- the size of the SVG board, corresponding to Elisp customizable variable `pygn-mode-board-size`
+   - `-flipped` -- draw the SVG board from the Black perspective
+ * `:pgn-to-board-state`
+   - `-flipped` -- report the board as flipped (Black perspective), corresponding to Elisp customizable variable `pygn-mode-board-flipped`
  * `:pgn-to-score`
    - `-engine=<path>` -- path to a UCI engine executable
    - `-depth=<int>` -- depth to which to limit the evaluation
@@ -80,6 +85,7 @@ begins with `:`.  Request payload types known at the time of writing are
 
  * command `:pgn-to-fen` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-board` -- request `<payload-type>` `:pgn`
+ * command `:pgn-to-board-state` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-score` -- request `<payload-type>` `:pgn`
  * command `:pgn-to-mainline` -- request `<payload-type>` `:pgn`
 
@@ -120,6 +126,8 @@ begins with `:`.  Response payload types known at the time of writing are
 
  * `:fen`
  * `:board-svg`
+ * `:board-text`
+ * `:board-state` -- one-line JSON, `{"fen": ..., "lastMove": ["e2", "e4"] or null, "flipped": false}`
  * `:score`
  * `:san`
 
@@ -129,3 +137,33 @@ begins with `:`.  Response payload types known at the time of writing are
  * Since each response is confined to a single line, it cannot contain newlines.
  * It should not contain the EOF character (control-D).
  * There are otherwise no restrictions.
+
+## Analysis Mode
+
+Started with `--analysis --config-file PATH`, the server serves the graphical
+board's engine analysis instead.  Requests use the same format, but responses
+are asynchronous: one request may produce many response lines, and a response
+may follow a later request.
+
+Commands:
+
+ * `:analyze -id=<int> -lines=<1..5> -depth=<1..60> -engine=<path> [-threats] -- :fen <FEN>`
+   -- stop any running search and search FEN.  Streams one `:analysis` line per
+   completed depth, and a last one with `"done": true`.  With `-threats`, a
+   second engine searches the null move and streams `"kind": "threat"` lines.
+ * `:stop -- :none -` -- stop any running search.
+ * `:config-get -- :none -` -- answer the saved board settings as `:config`.
+ * `:config-set -- :json <settings>` -- validate and save the settings; answer
+   them as `:config`.
+
+Response payload types, each one-line JSON:
+
+ * `:analysis` -- `{"id", "kind": "lines"|"threat", "depth", "targetDepth", "done", "lines", ["reason": "check"]}`,
+   each line `{"multipv", "depth", "score": {"text", "cp", "mate"}, "moves": [{"san", "from", "to", "fen"}]}`.
+   Scores are from White's point of view.  Every line carries the request's
+   `id`, so readers drop updates of a superseded request.
+ * `:config` -- `{"analysis", "lines", "depth", "bestMove", "threats"}`.  A
+   missing config file means settings were never saved, and the initial
+   settings are answered.
+ * `:analysis-error` -- `{"id", "message"}` for a bad request or a failed search.
+

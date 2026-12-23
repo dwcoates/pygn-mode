@@ -1,6 +1,7 @@
 ;; -*- lexical-binding: t -*-
 
 (require 'pygn-mode)
+(require 'pygn-mode-test-helpers)
 
 (eval-when-compile
   (require 'subr-x))
@@ -1999,15 +2000,6 @@
      (pygn-mode)
      ,@body))
 
-(defmacro pygn-mode-test-with-string (str &rest body)
-  "Evaluate BODY in a `pygn-mode' temp buffer containing STR."
-  (declare (indent 1))
-  `(with-temp-buffer
-     (insert ,str)
-     (goto-char (point-min))
-     (pygn-mode)
-     ,@body))
-
 ;;; pygn-mode-pgn-at-pos
 
 (ert-deftest pygn-mode-pgn-at-pos-01 nil
@@ -2784,6 +2776,39 @@
   "Test `pygn-mode-pgn-at-pos-as-if-variation' returns nil outside any game."
   (pygn-mode-test-with-string ""
     (should-not (pygn-mode-pgn-at-pos-as-if-variation (point)))))
+
+;;; pygn-mode--map-games
+
+(ert-deftest pygn-mode--map-games-01 nil
+  "`pygn-mode--map-games' visits each game in order with its header node."
+  (pygn-mode-test-with-string "[Event \"A\"]\n\n1. e4 *\n\n[Event \"B\"]\n\n1. d4 *\n"
+    (should (equal '((game . "[Event \"A\"]") (game . "[Event \"B\"]"))
+                   (pygn-mode--map-games
+                    (lambda (game header)
+                      (cons (tsc-node-type game) (string-trim (tsc-node-text header)))))))))
+
+(ert-deftest pygn-mode--map-games-02 nil
+  "`pygn-mode--map-games' skips nodes that are not games, and passes a nil header for a game without one."
+  ;; The nodes are faked because which text parses as a game without headers,
+  ;; or as an error, differs between versions of the grammar.
+  (let ((children '((ERROR . 1) (game . 5) (game . 9))))
+    (cl-letf (((symbol-function 'tsc-root-node) (lambda (_tree) 'root))
+              ((symbol-function 'tsc-count-children) (lambda (_node) (length children)))
+              ((symbol-function 'tsc-get-nth-child) (lambda (_node n) (nth n children)))
+              ((symbol-function 'tsc-node-type) #'car)
+              ((symbol-function 'tsc-node-start-position) #'cdr)
+              ((symbol-function 'tree-sitter-node-at-pos)
+               (lambda (_type pos) (and (= pos 9) 'header))))
+      (should (equal '((5 nil) (9 header))
+                     (pygn-mode--map-games (lambda (game header) (list (cdr game) header))))))))
+
+(ert-deftest pygn-mode-all-header-coordinates-and-map-games-share-shape nil
+  "`pygn-mode-all-header-coordinates' is built on `pygn-mode--map-games'."
+  (let (called)
+    (cl-letf (((symbol-function 'pygn-mode--map-games)
+               (lambda (_f) (setq called t) nil)))
+      (should-not (pygn-mode-all-header-coordinates)))
+    (should called)))
 
 ;;; pygn-mode-all-header-coordinates
 

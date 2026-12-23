@@ -1,0 +1,249 @@
+/* Look follows chess.com's green board: cream/green squares, yellow
+   last-move highlights, coordinates inside the edge squares. */
+/* The one background behind the board, the games list and the panel. */
+:root { --ground: #14110e; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--ground);
+  overflow: hidden;
+}
+
+#app {
+  /* Games | board | engine panel.  The board column is as wide as the
+     window is tall, and the panel takes all the rest. */
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 220px auto minmax(240px, 1fr);
+  grid-template-rows: 100%;
+  grid-template-areas: "games board panel";
+  font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: #e8e6e3;
+}
+
+.games { grid-area: games; }
+.panel { grid-area: panel; }
+
+.board-wrap {
+  grid-area: board;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  /* Leave the side columns their minimum widths on a narrow window. */
+  max-width: calc(100vw - 220px - 240px);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+/* A window too narrow for three columns puts the board on top. */
+@media (max-aspect-ratio: 8/5) {
+  #app {
+    grid-template-columns: 200px 1fr;
+    grid-template-rows: 62% 38%;
+    grid-template-areas: "board board" "games panel";
+  }
+  .board-wrap { aspect-ratio: auto; width: 100%; max-width: none; }
+  .panel, .games { border-top: 1px solid #3c3a37; }
+}
+
+.board {
+  --size: min(100cqw, 100cqh);
+  position: relative;
+  width: var(--size);
+  height: var(--size);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.popup .board { --size: 180px; }
+
+.layer { position: absolute; inset: 0; }
+
+.square, .piece, .coord {
+  position: absolute;
+  width: 12.5%;
+  height: 12.5%;
+}
+
+.square.light { background: #ebecd0; }
+.square.dark  { background: #739552; }
+.square.last-move.light { background: #f5f682; }
+.square.last-move.dark  { background: #b9ca43; }
+
+.piece {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.coord {
+  pointer-events: none;
+  font: 700 calc(var(--size) * 0.0175) / 1 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  box-sizing: border-box;
+}
+.coord.on-light { color: #739552; }
+.coord.on-dark  { color: #ebecd0; }
+.coord.rank { padding: 0.5% 0 0 0.6%; }
+.coord.file {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 0.6% 0.5% 0;
+}
+/* Corner square a1 carries both labels; keep the rank label above the file one. */
+
+/* Engine arrows, chess.com-like: translucent, above the pieces. */
+.arrows { pointer-events: none; overflow: visible; }
+.arrow.best   { fill: rgba(21, 120, 189, 0.8); }
+.arrow.threat { fill: rgba(214, 56, 47, 0.8); }
+
+.preview-banner {
+  display: none;
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  padding: 4px 8px;
+  background: rgba(38, 36, 33, 0.85);
+  color: #fff;
+  font-size: calc(var(--size) * 0.025);
+  text-align: center;
+  cursor: pointer;
+}
+.board.previewing .preview-banner { display: block; }
+.board.previewing { cursor: pointer; }
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  border-left: 1px solid #3c3a37;
+  min-height: 0;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.engine-name { font-weight: 700; }
+.status { margin-left: auto; color: #a7a6a2; font-size: 12px; }
+
+.switch {
+  position: relative;
+  width: 34px; height: 18px;
+  border: none; border-radius: 9px;
+  background: #4b4847;
+  cursor: pointer;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: #e8e6e3;
+  transition: left 0.15s;
+}
+.switch.on { background: #81b64c; }
+.switch.on::after { left: 18px; }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #3c3a37;
+}
+.chip {
+  padding: 3px 9px;
+  border: 1px solid #4b4847; border-radius: 12px;
+  background: transparent; color: #c3c2c0;
+  font: inherit; font-size: 12px;
+  cursor: pointer;
+}
+.chip.on { background: #81b64c; border-color: #81b64c; color: #fff; }
+.field { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #a7a6a2; }
+.field select, .field input {
+  background: #3c3a37; color: #e8e6e3;
+  border: 1px solid #4b4847; border-radius: 4px;
+  font: inherit; padding: 2px 4px;
+}
+.field input { width: 44px; }
+button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default; }
+
+.panel-body { overflow-y: auto; padding: 6px 0; flex: 1 1 auto; min-height: 0; }
+
+.games {
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  border-right: 1px solid #3c3a37;
+  min-height: 0;
+  min-width: 0;
+}
+.games-title {
+  padding: 10px 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.games-list { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+.game { padding: 6px 12px; border-bottom: 1px solid #2f2d2a; }
+.game.pickable { cursor: pointer; }
+.game.pickable:hover { background: #2f2d2a; }
+.game.current { background: #3d4a2b; box-shadow: inset 3px 0 0 #81b64c; }
+.game .players { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.game .detail { color: #8b8987; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 12px;
+  line-height: 1.5;
+}
+.line:hover { background: #2f2d2a; }
+.score {
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-weight: 700;
+  text-align: center;
+}
+.score.white { background: #e8e6e3; color: #262421; }
+.score.black { background: #403d39; color: #e8e6e3; }
+.moves { color: #c3c2c0; min-width: 0; }
+/* An inline block lets the line wrap between moves, which have no spaces
+   between them, but never inside one ("O-O") or after its number. */
+.move { display: inline-block; white-space: nowrap; }
+.number { color: #8b8987; margin-right: 3px; }
+.san { margin-right: 5px; cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.san:hover { background: #4b4847; color: #fff; }
+.threat-title { padding: 8px 12px 0; color: #d6382f; font-weight: 700; font-size: 12px; }
+.notice { padding: 8px 12px; color: #a7a6a2; }
+.notice.error { color: #ff8f86; }
+
+.popup {
+  display: none;
+  position: fixed;
+  width: 180px; height: 180px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 10;
+}
+.popup.shown { display: block; }
+
+#error {
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  padding: 6px 10px;
+  background: #b33430;
+  color: #fff;
+  font: 13px sans-serif;
+}
